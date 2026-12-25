@@ -1,0 +1,33 @@
+// Example 01: Hello World
+// Demonstrates:
+//   - Vector table (.org 0 / .word main)
+//   - .include of std/soc.masm
+//   - Strings (.str) and null-terminated looping
+//   - Conditional branching via SW (JMP_IF uses RA, RB, RC as scratch)
+//   - Console output via UART_TX (PUTC)
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.org 0x40
+main:
+    msg ~> SP              // SP points to the first character of msg
+
+loop:
+    #SP+0 ~> FP            // Load current char into FP (keep RA/RB/RC free for JMP_IF)
+    JMP_IF #FP, .print     // If char != 0, jump to .print
+    JMP .done              // Otherwise we hit the null terminator
+
+.print:
+    PUTC #FP               // Write char to UART_TX (0x0030)
+    SP+1 ~> SP             // Advance pointer using core's internal SRS offset adder
+    JMP loop
+
+.done:
+    HALT                   // Writes 0 to IP
+
+msg:
+    .str "Hello, MAYN!\n"
+    .word 0

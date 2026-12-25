@@ -1,0 +1,34 @@
+// Example 04 (Core 1): Multi-Core Consumer
+// Demonstrates:
+//   - Blocking read on Mailbox 0 RX (stalls Core 1 until Core 0 writes a token)
+//   - Reading operands from Shared SRAM written by Core 0
+//   - Computing results on Core 1's local zero-hop ALU
+//
+// Expected final registers on Core 1:
+//   FP = 21  (token from Core 0 via Mailbox 0)
+//   RA = 42  (21 * 2)
+//   RB = 42  (19 + 23 from Shared SRAM)
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const SHRAM   0x10000
+.const MBOX_RX 0x20001
+
+.org 0x40
+main:
+    // Blocks (BUS_STALL) until Core 0 pushes into Mailbox 0
+    #MBOX_RX ~> FP
+
+    // Multiply token by 2 -> RA = 42
+    MUL #FP, 2, RA
+
+    // Add Shared SRAM operands (19 + 23) -> RB = 42
+    ADD #SHRAM + 0, #SHRAM + 1, RB
+
+    // Confirm completion on UART
+    PUTC 'M'
+    PUTC '\n'
+    HALT

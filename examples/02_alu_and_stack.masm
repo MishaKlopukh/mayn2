@@ -1,0 +1,54 @@
+// Example 02: Local Zero-Hop ALU, Stack, and Subroutines
+// Demonstrates:
+//   - Calling a subroutine with CALL (saves return address in RP) and returning with RET
+//   - Saving/restoring values on the stack with PUSH and POP (growing downward via SP)
+//   - Local ALU operations (ADD, SUB, MUL, AND, OR, XOR, LT)
+//
+// Expected final registers:
+//   RA = 42  (result of compute_sum_mul(5, 7) = (5 + 7) * 3 + 6)
+//   RB = 6   (5 ^ 3 = 6)
+//   FP = 1   (5 < 7 -> 1)
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const STACK_TOP 0x1000
+
+.org 0x40
+main:
+    STACK_TOP ~> SP        // Initialize stack pointer
+
+    // Push arguments and call helper subroutine
+    5 ~> FP
+    PUSH #FP
+    7 ~> FP
+    PUSH #FP
+    CALL compute_sum_mul   // Saves return address in RP, jumps to compute_sum_mul
+
+    // Save subroutine result (in RA) on stack while we run more ALU ops
+    PUSH #RA
+
+    // Bitwise XOR: 5 ^ 3 = 6 -> RB
+    XOR 5, 3, RB
+
+    // Signed comparison: 5 < 7 -> 1 -> FP
+    LT 5, 7, FP
+
+    // Restore subroutine result into RA
+    POP RA
+
+    // Print 'A' (65) + '\n' to confirm completion
+    PUTC 'A'
+    PUTC '\n'
+    HALT
+
+// compute_sum_mul: pops b then a, returns RA = (a + b) * 3 + 6
+compute_sum_mul:
+    POP RA                 // RA = b (7)
+    POP RB                 // RB = a (5)
+    ADD #RA, #RB, RA       // RA = 12
+    MUL #RA, 3, RA         // RA = 36
+    RA+6 ~> RA             // Constant +6 via core's internal SRS adder -> 42
+    RET

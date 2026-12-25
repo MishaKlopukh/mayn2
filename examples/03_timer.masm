@@ -1,0 +1,23 @@
+// Example 03: Timer & Blocking Sleep
+// Demonstrates:
+//   - Reading the free-running cycle counter (TIMER_CYCLES)
+//   - Writing a target wake cycle (TIMER_WAKE)
+//   - Zero-busy-wait sleep by reading TIMER_WAIT (stalls bus until CYCLES >= WAKE)
+//
+// Expected:
+//   RA = cycle count before sleep
+//   RB = cycle count after sleep (RB >= RA + 10)
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.org 0x40
+main:
+    #TIMER_CYCLES ~> RA    // Read current cycle count
+    RA+10 ~> TIMER_WAKE    // Set wake target = current + 10 cycles
+    #TIMER_WAIT ~> RB      // Blocks (BUS_STALL) until CYCLES >= WAKE
+    PUTC 'T'
+    PUTC '\n'
+    HALT

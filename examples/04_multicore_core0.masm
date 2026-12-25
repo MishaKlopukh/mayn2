@@ -1,0 +1,26 @@
+// Example 04 (Core 0): Multi-Core Producer
+// Demonstrates:
+//   - Writing to Shared SRAM (window 0, mapped by default to tile 0x100 @ 0x10000)
+//   - Sending a message over Mailbox 0 TX (window 1, tile 0x200 @ 0x20000)
+//   - Acquiring/releasing the Shared SRAM atomic test-and-set LOCK (offset == shared_cells)
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const SHRAM   0x10000
+.const MBOX_TX 0x20000
+
+.org 0x40
+main:
+    // Write two operands to Shared SRAM
+    19 ~> SHRAM + 0
+    23 ~> SHRAM + 1
+
+    // Push a token (21) to Mailbox 0 to wake Core 1
+    21 ~> MBOX_TX
+
+    // Wait for Core 1 to write the sum back into SHRAM+2 via Mailbox or polling
+    // (Here Core 0 simply finishes and halts; see core1 for consumer)
+    HALT
