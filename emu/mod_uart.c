@@ -5,7 +5,10 @@ bus_status_t mod_uart_read(mayn_word_t offset, mayn_word_t *val) {
     switch (offset) {
         case 0x01: {
             int c = getchar();
-            if (c == EOF) return BUS_STALL;
+            if (c == EOF) {
+                *val = 0; /* EOF / EOT lets Forth exit cleanly on piped input */
+                return BUS_OK;
+            }
             *val = (mayn_word_t)(unsigned char)c;
             return BUS_OK;
         }

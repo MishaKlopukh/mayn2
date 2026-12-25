@@ -1,0 +1,377 @@
+// MAYN-Forth Unified Minimal Bootstrap Kernel (forth/boot.masm)
+//
+// Compiles identically for BOTH 64-bit (mayn_as) and 32-bit (mayn_as -32).
+// Only 5 built-in words: EXIT, LIT, @, !, HEADER
+// Everything else (:, ;, IMMEDIATE, math, I/O, native assembler, stack ops,
+// BRANCH/0BRANCH, Forth-2012 Core & Core-Ext) is self-bootstrapped in Forth.
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const DSTACK_TOP 0x3000
+.const RSTACK_TOP 0x4000
+.const WORD_BUF   0x5000
+.const HERE_INIT  0x5100
+.const F_IMMED    0x8000
+
+.macro NEXT
+    #VAR_IP ~> RB
+    RB+1 ~> VAR_IP
+    #RB+0 ~> IP
+.endm
+
+.macro RPUSH src
+    FP-1 ~> FP
+    src ~> FP+0
+.endm
+
+.macro RPOP dst
+    #FP+0 ~> dst
+    FP+1 ~> FP
+.endm
+
+.macro HELPER_RET
+    RPOP RP
+    RET
+.endm
+
+// --------------------------------------------------------------------------
+// Fixed Kernel Variables (0x40..0x52)
+// --------------------------------------------------------------------------
+.org 0x40
+VAR_IP:        .word 0           // 0x40 (64)
+VAR_HERE:      .word HERE_INIT   // 0x41 (65)
+VAR_LATEST:    .word hdr_header  // 0x42 (66)
+VAR_STATE:     .word 0           // 0x43 (67)
+VAR_XT_LIT:    .word xt_lit      // 0x44 (68)
+VAR_XT_EXIT:   .word xt_exit     // 0x45 (69)
+VAR_XT_FETCH:  .word xt_fetch    // 0x46 (70)
+VAR_XT_STORE:  .word xt_store    // 0x47 (71)
+VAR_XT_HEADER: .word xt_header   // 0x48 (72)
+docol_stub:    docol => IP       // 0x49..0x4A (73..74) - 2-word colon stub
+VAR_TMP:       .word 0           // 0x4B (75)
+VAR_TMP2:      .word 0           // 0x4C (76)
+VAR_TMP3:      .word 0           // 0x4D (77)
+VAR_TMP4:      .word 0           // 0x4E (78)
+VAR_TMP5:      .word 0           // 0x4F (79)
+VAR_TMP6:      .word 0           // 0x50 (80)
+VAR_TMP7:      .word 0           // 0x51 (81)
+VAR_EOF:       .word 0           // 0x52 (82)
+
+docol:
+    RPUSH #VAR_IP
+    #RP ~> VAR_IP
+    NEXT
+
+main:
+    DSTACK_TOP ~> SP
+    RSTACK_TOP ~> FP
+    0 ~> VAR_STATE
+    0 ~> VAR_EOF
+    quit_loop ~> IP
+
+// --------------------------------------------------------------------------
+// The 5 Bootstrap Primitives: EXIT, LIT, @, !, HEADER
+// --------------------------------------------------------------------------
+
+hdr_exit:
+    .word 0
+    .word 4
+    .str "EXIT"
+xt_exit:
+    RPOP VAR_IP
+    NEXT
+
+hdr_lit:
+    .word hdr_exit
+    .word 3
+    .str "LIT"
+xt_lit:
+    #VAR_IP ~> RB
+    RB+1 ~> VAR_IP
+    #RB+0 ~> RA
+    PUSH #RA
+    NEXT
+
+hdr_fetch:
+    .word hdr_lit
+    .word 1
+    .str "@"
+xt_fetch:
+    #SP+0 ~> RA
+    #RA+0 ~> RB
+    #RB ~> SP+0
+    NEXT
+
+hdr_store:
+    .word hdr_fetch
+    .word 1
+    .str "!"
+xt_store:
+    POP RA
+    POP RB
+    #RB ~> RA+0
+    NEXT
+
+hdr_header:
+    .word hdr_store
+    .word 6
+    .str "HEADER"
+xt_header:
+    CALL read_word
+    #VAR_HERE ~> VAR_TMP
+    #VAR_LATEST ~> RB
+    #VAR_TMP ~> RA
+    #RB ~> RA+0
+    #WORD_BUF ~> RB
+    #RB ~> RA+1
+    RA+2 ~> VAR_TMP5
+    WORD_BUF+1 ~> VAR_TMP2
+    #RB ~> VAR_TMP3
+.copy_name:
+    JMP_IF #VAR_TMP3, .do_copy
+    JMP .name_done
+.do_copy:
+    #VAR_TMP2 ~> RB
+    #RB+0 ~> RC
+    #VAR_TMP5 ~> RA
+    #RC ~> RA+0
+    RA+1 ~> VAR_TMP5
+    RB+1 ~> VAR_TMP2
+    #VAR_TMP3 ~> RB
+    RB-1 ~> VAR_TMP3
+    JMP .copy_name
+.name_done:
+    #VAR_TMP5 ~> VAR_HERE
+    #VAR_TMP ~> VAR_LATEST
+    NEXT
+
+// --------------------------------------------------------------------------
+// Minimal Outer Interpreter (read_word, find_word, parse_number, quit_loop)
+// --------------------------------------------------------------------------
+
+read_word:
+    RPUSH #RP
+.skip_ws:
+    #UART_RX ~> VAR_TMP
+    JMP_IF #VAR_TMP, .not_eof
+    1 ~> VAR_EOF
+    0 ~> WORD_BUF
+    HELPER_RET
+.not_eof:
+    SUB #VAR_TMP, 32, RC
+    JMP_IF #RC, .chk_nl
+    JMP .skip_ws
+.chk_nl:
+    SUB #VAR_TMP, 10, RC
+    JMP_IF #RC, .chk_cr
+    JMP .skip_ws
+.chk_cr:
+    SUB #VAR_TMP, 13, RC
+    JMP_IF #RC, .chk_tab
+    JMP .skip_ws
+.chk_tab:
+    SUB #VAR_TMP, 9, RC
+    JMP_IF #RC, .start_word
+    JMP .skip_ws
+
+.start_word:
+    0 ~> VAR_TMP2
+    WORD_BUF+1 ~> VAR_TMP3
+.read_ch:
+    #VAR_TMP ~> RA
+    #VAR_TMP3 ~> RB
+    #RA ~> RB+0
+    RB+1 ~> VAR_TMP3
+    #VAR_TMP2 ~> RB
+    RB+1 ~> VAR_TMP2
+
+    #UART_RX ~> VAR_TMP
+    JMP_IF #VAR_TMP, .chk_end
+    1 ~> VAR_EOF
+    JMP .word_done
+.chk_end:
+    SUB #VAR_TMP, 32, RC
+    JMP_IF #RC, .end_nl
+    JMP .word_done
+.end_nl:
+    SUB #VAR_TMP, 10, RC
+    JMP_IF #RC, .end_cr
+    JMP .word_done
+.end_cr:
+    SUB #VAR_TMP, 13, RC
+    JMP_IF #RC, .end_tab
+    JMP .word_done
+.end_tab:
+    SUB #VAR_TMP, 9, RC
+    JMP_IF #RC, .read_ch
+.word_done:
+    #VAR_TMP2 ~> WORD_BUF
+    HELPER_RET
+
+to_upper:
+    RPUSH #RP
+    LT #VAR_TMP, 97, RC
+    JMP_IF #RC, .tu_done
+    LT 122, #VAR_TMP, RC
+    JMP_IF #RC, .tu_done
+    #VAR_TMP ~> RA
+    RA-32 ~> VAR_TMP
+.tu_done:
+    HELPER_RET
+
+find_word:
+    RPUSH #RP
+    #VAR_LATEST ~> VAR_TMP4
+.fw_loop:
+    JMP_IF #VAR_TMP4, .fw_check
+    0 ~> VAR_TMP
+    0 ~> VAR_TMP2
+    HELPER_RET
+.fw_check:
+    #VAR_TMP4 ~> RA
+    #RA+1 ~> VAR_TMP2
+    AND #VAR_TMP2, 0x7FFF, RB
+    SUB #RB, #WORD_BUF, RC
+    JMP_IF #RC, .fw_next
+
+    #VAR_TMP4 ~> RA
+    RA+2 ~> VAR_TMP5
+    WORD_BUF+1 ~> VAR_TMP6
+    #WORD_BUF ~> VAR_TMP7
+.fw_cmp:
+    JMP_IF #VAR_TMP7, .fw_cmp_ch
+    #VAR_TMP4 ~> RA
+    #VAR_TMP2 ~> RC
+    AND #RC, 0x7FFF, RC
+    ADD #RA, #RC, RA
+    RA+2 ~> VAR_TMP
+    HELPER_RET
+.fw_cmp_ch:
+    #VAR_TMP5 ~> RA
+    #RA+0 ~> VAR_TMP
+    CALL to_upper
+    #VAR_TMP ~> VAR_TMP3
+
+    #VAR_TMP6 ~> RB
+    #RB+0 ~> VAR_TMP
+    CALL to_upper
+
+    SUB #VAR_TMP3, #VAR_TMP, RC
+    JMP_IF #RC, .fw_next
+
+    #VAR_TMP5 ~> RA
+    RA+1 ~> VAR_TMP5
+    #VAR_TMP6 ~> RB
+    RB+1 ~> VAR_TMP6
+    #VAR_TMP7 ~> RC
+    RC-1 ~> VAR_TMP7
+    JMP .fw_cmp
+.fw_next:
+    #VAR_TMP4 ~> RA
+    #RA+0 ~> VAR_TMP4
+    JMP .fw_loop
+
+parse_number:
+    RPUSH #RP
+    #WORD_BUF ~> RB
+    JMP_IF #RB, .pn_go
+    0 ~> VAR_TMP2
+    HELPER_RET
+.pn_go:
+    0 ~> VAR_TMP
+    0 ~> VAR_TMP4
+    WORD_BUF+1 ~> VAR_TMP3
+    #WORD_BUF ~> VAR_TMP5
+
+    #VAR_TMP3 ~> RA
+    #RA+0 ~> RA
+    SUB #RA, 45, RC
+    JMP_IF #RC, .pn_loop
+    1 ~> VAR_TMP4
+    #VAR_TMP3 ~> RA
+    RA+1 ~> VAR_TMP3
+    #VAR_TMP5 ~> RC
+    RC-1 ~> VAR_TMP5
+    JMP_IF #VAR_TMP5, .pn_loop
+    0 ~> VAR_TMP2
+    HELPER_RET
+
+.pn_loop:
+    JMP_IF #VAR_TMP5, .pn_digit
+    JMP_IF #VAR_TMP4, .pn_neg
+    1 ~> VAR_TMP2
+    HELPER_RET
+.pn_neg:
+    SUB 0, #VAR_TMP, VAR_TMP
+    1 ~> VAR_TMP2
+    HELPER_RET
+.pn_digit:
+    #VAR_TMP3 ~> RA
+    #RA+0 ~> VAR_TMP6
+    LT #VAR_TMP6, 48, RC
+    JMP_IF #RC, .pn_bad
+    LT 57, #VAR_TMP6, RC
+    JMP_IF #RC, .pn_bad
+    #VAR_TMP6 ~> RA
+    RA-48 ~> RA
+    MUL #VAR_TMP, 10, RB
+    ADD #RB, #RA, VAR_TMP
+    #VAR_TMP3 ~> RA
+    RA+1 ~> VAR_TMP3
+    #VAR_TMP5 ~> RC
+    RC-1 ~> VAR_TMP5
+    JMP .pn_loop
+.pn_bad:
+    0 ~> VAR_TMP2
+    HELPER_RET
+
+quit_loop:
+    CALL read_word
+    JMP_IF #WORD_BUF, .have_word
+    JMP_IF #VAR_EOF, .eof_halt
+    JMP quit_loop
+.eof_halt:
+    HALT
+
+.have_word:
+    CALL find_word
+    JMP_IF #VAR_TMP, .found
+    CALL parse_number
+    JMP_IF #VAR_TMP2, .is_num
+    PUTC '?'
+    PUTC '\n'
+    JMP quit_loop
+
+.is_num:
+    JMP_IF #VAR_STATE, .compile_num
+    PUSH #VAR_TMP
+    JMP quit_loop
+.compile_num:
+    #VAR_HERE ~> RB
+    xt_lit ~> RB+0
+    #VAR_TMP ~> RC
+    #RC ~> RB+1
+    RB+2 ~> VAR_HERE
+    JMP quit_loop
+
+.found:
+    AND #VAR_TMP2, F_IMMED, RC
+    JMP_IF #RC, .exec_now
+    JMP_IF #VAR_STATE, .compile_xt
+.exec_now:
+    exec_return ~> VAR_IP
+    #VAR_TMP ~> IP
+.compile_xt:
+    #VAR_HERE ~> RB
+    #VAR_TMP ~> RC
+    #RC ~> RB+0
+    RB+1 ~> VAR_HERE
+    JMP quit_loop
+
+exec_return:
+    .word xt_quit_cont
+xt_quit_cont:
+    JMP quit_loop

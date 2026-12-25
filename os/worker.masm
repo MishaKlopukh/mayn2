@@ -1,0 +1,91 @@
+// MAYN-OS Multi-Core Worker Kernel (os/worker.masm)
+// Runs on Cores 1..N-1 in parallel alongside Core 0 (MAYN-OS).
+//
+// Protocol:
+//   - Window 0 (0x10000): Shared SRAM (job descriptors, 8 cells per slot @ SHRAM + 0x100 + slot*8)
+//       +0: op  (0=HALT, 1=ADD, 2=SUB, 3=MUL, 4=XOR)
+//       +1: argA
+//       +2: argB
+//       +3: result     (written by worker)
+//       +4: worker_id  (written by worker)
+//   - Window 1 (0x20000): Mailbox 0 (JOB_MBOX RX @ 0x20001) — blocks until Core 0 posts a slot index
+//   - Window 2 (0x30000): Mailbox 1 (RES_MBOX TX @ 0x30000) — worker posts completed slot index
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const CORE_ID   0x000C
+.const SHRAM     0x10000
+.const JOB_BASE  0x10100
+.const JOB_RX    0x20001
+.const RES_TX    0x30000
+.const TILE_MB1  0x201
+
+.org 0x40
+VAR_SLOT: .word 0
+VAR_PTR:  .word 0
+VAR_OP:   .word 0
+
+main:
+    // Map Mailbox 1 (tile 0x201) onto Window 2 (0x30000)
+    2        ~> MUX_IDX
+    TILE_MB1 ~> MUX_TILE
+    0        ~> MUX_OFFSET
+    1        ~> MUX_CTRL
+
+worker_loop:
+    // Block on Mailbox 0 RX until Core 0 dispatches a job slot
+    #JOB_RX ~> VAR_SLOT
+
+    // Compute descriptor address: JOB_BASE + slot * 8
+    MUL #VAR_SLOT, 8, RA
+    ADD #RA, JOB_BASE, VAR_PTR
+
+    // Load op from descriptor
+    #VAR_PTR ~> SP
+    #SP+0 ~> VAR_OP
+
+    // op == 0 -> HALT worker cleanly
+    JMP_IF #VAR_OP, .chk_add
+    HALT
+
+.chk_add:
+    SUB #VAR_OP, 1, RC
+    JMP_IF #RC, .chk_sub
+    ADD #SP+1, #SP+2, FP
+    JMP .finish
+
+.chk_sub:
+    SUB #VAR_OP, 2, RC
+    JMP_IF #RC, .chk_mul
+    SUB #SP+1, #SP+2, FP
+    JMP .finish
+
+.chk_mul:
+    SUB #VAR_OP, 3, RC
+    JMP_IF #RC, .chk_xor
+    MUL #SP+1, #SP+2, FP
+    JMP .finish
+
+.chk_xor:
+    SUB #VAR_OP, 4, RC
+    JMP_IF #RC, .do_exec
+    XOR #SP+1, #SP+2, FP
+    JMP .finish
+
+.do_exec:
+    // Arbitrary native code in Shared SRAM at SP+5!
+    // Convention: SP = descriptor ptr (SP+1 = argA, SP+2 = argB), return result in FP, return via #RP -> IP
+    #SP+5 ~> IP
+
+.finish:
+    // Write result (+3) and worker core ID (+4) to Shared SRAM descriptor
+    #VAR_PTR ~> SP
+    #FP      ~> SP+3
+    #CORE_ID ~> SP+4
+
+    // Notify Core 0 via Mailbox 1 TX
+    #VAR_SLOT ~> RES_TX
+    JMP worker_loop

@@ -1,5 +1,6 @@
 #include "mayn_core.h"
 #include "mod_alu.h"
+#include "mod_blk.h"
 #include "mod_mailbox.h"
 #include "mod_muxer.h"
 #include "mod_sram.h"
@@ -15,6 +16,7 @@
 #define TILE_SHARED_SRAM  0x100
 #define TILE_MAILBOX_BASE 0x200
 #define TILE_SHARED_UART  0x300
+#define TILE_BLK_DEV      0x400
 
 typedef struct {
     mayn_core_t  core;
@@ -31,8 +33,23 @@ typedef struct {
     mod_sram_t    shared_sram;
     mod_mailbox_t mailboxes[MAX_MAILBOXES];
     uint32_t      n_mailboxes;
+    mod_blk_t     blk;
+    const char   *save_img_path;
     mayn_word_t   win_size;
 } soc_t;
+
+static void save_core_image(soc_t *soc, uint32_t core_id, mayn_word_t words) {
+    if (!soc->save_img_path) return;
+    core_tile_t *t = &soc->tiles[core_id];
+    if (words > t->local_cells) words = t->local_cells;
+    FILE *f = fopen(soc->save_img_path, "wb");
+    if (!f) { perror(soc->save_img_path); return; }
+    for (mayn_word_t i = 0; i < words; i++) {
+        mayn_word_t be = mayn_bswap(t->local_ram[i]);
+        fwrite(&be, sizeof(mayn_word_t), 1, f);
+    }
+    fclose(f);
+}
 
 static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t offset, mayn_word_t *val) {
     if (tile == TILE_SHARED_SRAM) {
@@ -43,6 +60,9 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     }
     if (tile == TILE_SHARED_UART) {
         return mod_uart_read(offset, val);
+    }
+    if (tile == TILE_BLK_DEV) {
+        return mod_blk_read(&soc->blk, offset, val);
     }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
@@ -65,6 +85,9 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     if (tile == TILE_SHARED_UART) {
         return mod_uart_write(offset, val);
     }
+    if (tile == TILE_BLK_DEV) {
+        return mod_blk_write(&soc->blk, offset, val);
+    }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
         if (offset < t->local_cells) {
@@ -81,6 +104,8 @@ static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, 
     core_tile_t *t = &soc->tiles[core_id];
 
     if (addr < soc->win_size) {
+        if (addr == 0x000C) { *val = (mayn_word_t)core_id; return BUS_OK; }
+        if (addr == 0x000D) { *val = (mayn_word_t)soc->n_cores; return BUS_OK; }
         if (addr >= 0x0008 && addr <= 0x000F) return mod_muxer_read(&t->muxer, addr - 0x0008, val);
         if (addr >= 0x0010 && addr <= 0x001F) return mod_alu_read(&t->alu, addr - 0x0010, val);
         if (addr >= 0x0020 && addr <= 0x002F) return mod_timer_read(&t->timer, addr - 0x0020, val);
@@ -106,6 +131,7 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
     core_tile_t *t = &soc->tiles[core_id];
 
     if (addr < soc->win_size) {
+        if (addr == 0x000E) { save_core_image(soc, core_id, val); return BUS_OK; }
         if (addr >= 0x0008 && addr <= 0x000F) return mod_muxer_write(&t->muxer, addr - 0x0008, val);
         if (addr >= 0x0010 && addr <= 0x001F) return mod_alu_write(&t->alu, addr - 0x0010, val);
         if (addr >= 0x0020 && addr <= 0x002F) return mod_timer_write(&t->timer, addr - 0x0020, val);
@@ -145,6 +171,8 @@ static void usage(const char *prog) {
             "  -s <cells>        Shared SRAM cells (default 65536)\n"
             "  -w <win_size>     Muxer window size in words (default 65536)\n"
             "  -c <id>:<file>    Load binary into specific core\n"
+            "  -B <disk.img>     Attach persistent block device (tile 0x400)\n"
+            "  -I <save.img>     Output path for SYS_SAVE_IMG (0x000E)\n"
             "  --max-cycles <N>  Stop after N ticks (0 = unlimited)\n"
             "  -d                Dump all cores' registers on halt\n"
             "  -t                Trace instructions\n",
@@ -162,6 +190,8 @@ int main(int argc, char **argv) {
     int dump = 0, trace = 0;
     const char *default_bin = NULL;
     const char *core_bins[MAX_CORES] = {0};
+    const char *blk_path = NULL;
+    const char *save_img_path = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) n_cores = (uint32_t)strtoul(argv[++i], NULL, 0);
@@ -169,6 +199,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) local_cells = (mayn_word_t)strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) shared_cells = (mayn_word_t)strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) win_size = (mayn_word_t)strtoull(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "-B") == 0 && i + 1 < argc) blk_path = argv[++i];
+        else if (strcmp(argv[i], "-I") == 0 && i + 1 < argc) save_img_path = argv[++i];
         else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
             char *spec = argv[++i];
@@ -192,6 +224,8 @@ int main(int argc, char **argv) {
     soc->n_cores = n_cores;
     soc->n_mailboxes = n_mailboxes;
     soc->win_size = win_size;
+    soc->save_img_path = save_img_path;
+    mod_blk_init(&soc->blk, blk_path);
 
     if (mod_sram_init(&soc->shared_sram, shared_cells) != 0) {
         perror("shared_sram");
@@ -249,6 +283,7 @@ int main(int argc, char **argv) {
     }
 
     for (uint32_t i = 0; i < n_cores; i++) free(soc->tiles[i].local_ram);
+    mod_blk_close(&soc->blk);
     mod_sram_free(&soc->shared_sram);
     free(soc);
     return 0;
