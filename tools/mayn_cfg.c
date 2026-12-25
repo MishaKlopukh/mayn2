@@ -68,6 +68,7 @@ typedef struct {
     int     mul_mode;      /* 0=none, 1=comb, 2=pipe */
     int     fpu_half_clk;  /* 1=independent /2 CDC clock domain */
     int     boot_mode;     /* 0=uart, 1=standalone (Stage-1 SD ROM), 2=image (baked MAYN-C-OS) */
+    int     fb_bpp;        /* 8=RGB332 (48KB), 16=RGB565 (96KB), 24=RGB888 (144KB) */
     ModSpec mods[MAX_MODS];
     int     n_mods;
     int     next_custom_tile;
@@ -279,7 +280,8 @@ static void init_config_for_board(const Catalog *cat, SocConfig *c, int board_id
     c->shram_words      = 4096;
     c->mul_mode         = (xlen == 64) ? 2 : 1;
     c->fpu_half_clk     = 1;
-    c->boot_mode        = 1; /* default: standalone Stage-1 bootloader (+ UART hot-reload) */
+    c->boot_mode        = 1;
+    c->fb_bpp           = 8; /* default 8-bit RGB332 (48KB BRAM); use 16 or 24 for truecolor */
     c->n_mods           = cat->n_mods;
     c->next_custom_tile = 0xF00;
     for (int i = 0; i < cat->n_mods; i++) {
@@ -411,6 +413,9 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
                 if (!strcmp(tmp, "uart")) c->boot_mode = 0;
                 else if (!strcmp(tmp, "image")) c->boot_mode = 2;
                 else c->boot_mode = 1;
+            } else if (!strcmp(k, "fb_bpp")) {
+                int bpp = parse_int(v);
+                c->fb_bpp = (bpp == 24) ? 24 : (bpp == 16 ? 16 : 8);
             }
         } else if (sec == 2) {
             if (set_mod_count(c, k, parse_int(v)) < 0) {
@@ -448,7 +453,8 @@ static int save_soc_toml(const Catalog *cat, const SocConfig *c, const char *pat
     fprintf(f, "shram_words  = %d\n", c->shram_words);
     fprintf(f, "local_mul    = \"%s\"\n", mul_str);
     fprintf(f, "fpu_half_clk = %s\n", c->fpu_half_clk ? "true" : "false");
-    fprintf(f, "boot         = \"%s\"\n\n", boot_str);
+    fprintf(f, "boot         = \"%s\"\n", boot_str);
+    fprintf(f, "fb_bpp       = %d\n\n", c->fb_bpp);
 
     fprintf(f, "[modules]\n");
     for (int i = 0; i < c->n_mods; i++) {
@@ -517,7 +523,11 @@ static UsageReport estimate_usage(const Catalog *cat, const SocConfig *c) {
         int mlut  = ec ? (is64 ? m->ecp5_lut64 : m->ecp5_lut32) : (is64 ? m->xc7_lut64 : m->xc7_lut32);
         int mff   = is64 ? m->ff64 : m->ff32;
         int mdsp  = ec ? (is64 ? m->ecp5_dsp64 : m->ecp5_dsp32) : (is64 ? m->xc7_dsp64 : m->xc7_dsp32);
-        int mbram = round_bram(ec ? m->ecp5_bram_kb : m->xc7_bram_kb, g);
+        int raw_bram = ec ? m->ecp5_bram_kb : m->xc7_bram_kb;
+        if (!strcmp(m->id, "hdmi") || !strcmp(m->id, "vga")) {
+            raw_bram = 48 * (c->fb_bpp / 8);
+        }
+        int mbram = round_bram(raw_bram, g);
 
         int tluts = m->count * mlut;
         r.luts    += tluts;
@@ -609,8 +619,8 @@ static void print_report(const Catalog *cat, const SocConfig *c) {
     printf("    XLEN=%d-bit  Cores=%d  LRAM=%dw (%d KB/core)  SHRAM=%dw (%d KB)\n",
            c->xlen, c->n_cores, c->local_words, (c->local_words * word_bytes) / 1024,
            c->shram_words, (c->shram_words * word_bytes) / 1024);
-    printf("    LocalMUL=%s  FPU-CDC=%s  Boot=%s\n\n",
-           mul_str, c->fpu_half_clk ? "half-clk" : "sync", boot_str);
+    printf("    LocalMUL=%s  FPU-CDC=%s  Boot=%s  FB-Color=%d-bit\n\n",
+           mul_str, c->fpu_half_clk ? "half-clk" : "sync", boot_str, c->fb_bpp);
 
     printf("  [Active Modules & Auto Tile Map]\n");
     printf("    %-11s  %-11s  %3s  %7s  %4s  %6s  %s\n",
@@ -624,7 +634,11 @@ static void print_report(const Catalog *cat, const SocConfig *c) {
         if (m->count <= 0) continue;
         int mlut  = m->count * (ec ? (is64 ? m->ecp5_lut64 : m->ecp5_lut32) : (is64 ? m->xc7_lut64 : m->xc7_lut32));
         int mdsp  = m->count * (ec ? (is64 ? m->ecp5_dsp64 : m->ecp5_dsp32) : (is64 ? m->xc7_dsp64 : m->xc7_dsp32));
-        int mbram = m->count * round_bram(ec ? m->ecp5_bram_kb : m->xc7_bram_kb, b->bram_gran_kb);
+        int raw_bram = ec ? m->ecp5_bram_kb : m->xc7_bram_kb;
+        if (!strcmp(m->id, "hdmi") || !strcmp(m->id, "vga")) {
+            raw_bram = 48 * (c->fb_bpp / 8);
+        }
+        int mbram = m->count * round_bram(raw_bram, b->bram_gran_kb);
         char tbuf[16];
         if (m->tile_base == 0) strcpy(tbuf, "(mem/sys)");
         else if (m->count == 1) snprintf(tbuf, sizeof(tbuf), "0x%03X", m->tile_base);
@@ -695,6 +709,7 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
         work_hex = (c->xlen == 64) ? "build/worker64.hex"  : "build/worker32.hex";
     }
     fprintf(f, "`define MAYN_CFG_HAS_FB         1'b%d\n", (get_mod_count(c, "hdmi") > 0 || get_mod_count(c, "vga") > 0) ? 1 : 0);
+    fprintf(f, "`define MAYN_CFG_FB_COLOR_BITS  %d\n", c->fb_bpp);
     fprintf(f, "`define MAYN_CFG_HAS_PS2        1'b%d\n", (get_mod_count(c, "ps2") > 0 || get_mod_count(c, "usb-hid") > 0) ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_HAS_SD         1'b%d\n", get_mod_count(c, "sd-spi") > 0 ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_BOOT_HEX       \"%s\"\n", boot_hex);
@@ -873,6 +888,7 @@ static void usage(void) {
            "  --mul <comb|pipe|none>       Per-core ALU multiplier mode\n"
            "  --fpu-half-clk / --fpu-sync  Run FPU on /2 CDC clock or sys_clk\n"
            "  --boot <uart|standalone|image>  Boot mode (UART-only, Stage-1 SD ROM, or baked OS)\n"
+           "  --fb-bpp <8|16|24>           Framebuffer color depth (8=48KB, 16=96KB, 24=144KB BRAM)\n"
            "  --custom <spec>              Add custom module (name:qty:lut4:dsp:bram_kb[:tile_hex])\n"
            "  --compare                    Compare autofit capacity across all boards\n"
            "  --json                       Print machine-readable JSON summary\n"
@@ -943,6 +959,11 @@ int main(int argc, char **argv) {
             else if (!strcmp(v, "standalone")) cfg.boot_mode = 1;
             else if (!strcmp(v, "image")) cfg.boot_mode = 2;
             else { fprintf(stderr, "Unknown boot mode: %s\n", v); return 1; }
+        }
+        else if (!strcmp(a, "--fb-bpp") && i + 1 < argc) {
+            int bpp = atoi(argv[++i]);
+            if (bpp != 8 && bpp != 16 && bpp != 24) { fprintf(stderr, "fb-bpp must be 8, 16, or 24\n"); return 1; }
+            cfg.fb_bpp = bpp;
         }
         else if (!strcmp(a, "--custom") && i + 1 < argc) {
             if (add_custom_mod_spec(&cfg, argv[++i]) != 0) return 1;

@@ -17,7 +17,8 @@
 // 256x192 -> 512x384 centered in 640x480 with hsync/vsync/de/r/g/b outputs.
 
 module mayn_fb #(
-    parameter int XLEN = 32
+    parameter int XLEN       = 32,
+    parameter int COLOR_BITS = 8  // 8=RGB332 (48KB), 16=RGB565 (96KB), 24=RGB888 (144KB)
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -43,27 +44,36 @@ module mayn_fb #(
     localparam int FB_H_PX    = 192;
     localparam int FB_PIXELS  = FB_W_PX * FB_H_PX; // 49152 bytes = 48 KB BRAM
 
-    // Convert 24-bit 0x00RRGGBB <-> 8-bit RGB332
+    // Convert 24-bit 0x00RRGGBB <-> COLOR_BITS (8=RGB332, 16=RGB565, 24=RGB888)
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic [7:0] rgb24_to_332(input logic [23:0] c);
-        rgb24_to_332 = {c[23:21], c[15:13], c[7:6]};
+    function automatic logic [23:0] pack_rgb24(input logic [23:0] c);
+        if (COLOR_BITS == 24)      pack_rgb24 = c;
+        else if (COLOR_BITS == 16) pack_rgb24 = {8'd0, c[23:19], c[15:10], c[7:3]};
+        else                       pack_rgb24 = {16'd0, c[23:21], c[15:13], c[7:6]};
+    endfunction
+
+    function automatic logic [23:0] unpack_rgb24(input logic [23:0] p);
+        if (COLOR_BITS == 24)      unpack_rgb24 = p;
+        else if (COLOR_BITS == 16) unpack_rgb24 = {p[15:11], p[15:13], p[10:5], p[10:9], p[4:0], p[4:2]};
+        else                       unpack_rgb24 = {p[7:5], p[7:5], p[7:6], p[4:2], p[4:2], p[4:3], p[1:0], p[1:0], p[1:0], p[1:0]};
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 
-    function automatic logic [23:0] rgb332_to_24(input logic [7:0] p);
-        rgb332_to_24 = {
-            p[7:5], p[7:5], p[7:6],
-            p[4:2], p[4:2], p[4:3],
-            p[1:0], p[1:0], p[1:0], p[1:0]
-        };
-    endfunction
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [23:0] wdata_px24 = pack_rgb24(wdata[23:0]);
+    wire [23:0] fg_px24    = pack_rgb24(reg_color);
+    wire [23:0] bg_px24    = pack_rgb24(reg_bg[23:0]);
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire [COLOR_BITS-1:0] wdata_px = wdata_px24[COLOR_BITS-1:0];
+    wire [COLOR_BITS-1:0] fg_px    = fg_px24[COLOR_BITS-1:0];
+    wire [COLOR_BITS-1:0] bg_px    = bg_px24[COLOR_BITS-1:0];
 
     /* verilator lint_off UNUSEDSIGNAL */
     wire _unused_wdata = &{1'b0, wdata};
     /* verilator lint_on UNUSEDSIGNAL */
 
-    // Dual-port VRAM (48 KB -> infers 24 DP16KD on ECP5 or 12 RAMB36E1 on Artix-7)
-    logic [7:0] vram [0:FB_PIXELS-1];
+    // Dual-port VRAM (48 KB @ 8b, 96 KB @ 16b, or 144 KB @ 24b truecolor)
+    logic [COLOR_BITS-1:0] vram [0:FB_PIXELS-1];
 
     // 8x8 ASCII Bitmap Font ROM (0x20..0x7F, 768 bytes -> 1 BRAM)
     logic [7:0] font_rom [0:767];
@@ -85,18 +95,18 @@ module mayn_fb #(
     } blit_t;
     blit_t       blit_st;
     logic [15:0] blit_idx;
-    logic [8:0]  blit_dx, blit_dy;
-    logic [7:0]  blit_col, blit_bg;
-    logic [6:0]  blit_glyph;
+    logic [8:0]            blit_dx, blit_dy;
+    logic [COLOR_BITS-1:0] blit_col, blit_bg;
+    logic [6:0]            blit_glyph;
 
     wire is_vram  = (offset >= 16'h0100) && (offset < (16'h0100 + 16'(FB_PIXELS)));
     wire [15:0] cpu_vram_addr = offset - 16'h0100;
 
     // Port A VRAM mux (blitter or CPU)
-    logic        vram_a_we;
-    logic [15:0] vram_a_addr;
-    logic [7:0]  vram_a_wdata;
-    logic [7:0]  vram_a_q;
+    logic                  vram_a_we;
+    logic [15:0]           vram_a_addr;
+    logic [COLOR_BITS-1:0] vram_a_wdata;
+    logic [COLOR_BITS-1:0] vram_a_q;
     logic        vram_rd_valid;
     logic [15:0] vram_rd_addr_q;
 
@@ -110,7 +120,7 @@ module mayn_fb #(
     always_comb begin
         vram_a_we    = 1'b0;
         vram_a_addr  = cpu_vram_addr;
-        vram_a_wdata = rgb24_to_332(wdata[23:0]);
+        vram_a_wdata = wdata_px;
         if (blit_st == BLIT_CLEAR) begin
             vram_a_we    = 1'b1;
             vram_a_addr  = blit_idx;
@@ -126,7 +136,7 @@ module mayn_fb #(
         end else if (req && we && is_vram) begin
             vram_a_we    = 1'b1;
             vram_a_addr  = cpu_vram_addr;
-            vram_a_wdata = rgb24_to_332(wdata[23:0]);
+            vram_a_wdata = wdata_px;
         end
     end
 
@@ -151,8 +161,8 @@ module mayn_fb #(
             blit_idx      <= 16'd0;
             blit_dx       <= 9'd0;
             blit_dy       <= 9'd0;
-            blit_col      <= 8'd0;
-            blit_bg       <= 8'd0;
+            blit_col      <= '0;
+            blit_bg       <= '0;
             blit_glyph    <= 7'd0;
             vram_rd_valid <= 1'b0;
             vram_rd_addr_q <= 16'd0;
@@ -191,18 +201,18 @@ module mayn_fb #(
                         end else if (wdata[2:0] == 3'd2) begin
                             blit_st  <= BLIT_CLEAR;
                             blit_idx <= 16'd0;
-                            blit_col <= rgb24_to_332(reg_color);
+                            blit_col <= fg_px;
                         end else if (wdata[2:0] == 3'd3 && reg_w != 9'd0 && reg_h != 9'd0) begin
                             blit_st  <= BLIT_RECT;
                             blit_dx  <= 9'd0;
                             blit_dy  <= 9'd0;
-                            blit_col <= rgb24_to_332(reg_color);
+                            blit_col <= fg_px;
                         end else if (wdata[2:0] == 3'd4) begin
                             blit_st    <= BLIT_CHAR;
                             blit_dx    <= 9'd0;
                             blit_dy    <= 9'd0;
-                            blit_col   <= rgb24_to_332(reg_color);
-                            blit_bg    <= rgb24_to_332(reg_bg[23:0]);
+                            blit_col   <= fg_px;
+                            blit_bg    <= bg_px;
                             blit_glyph <= (reg_char >= 8'h20 && reg_char <= 8'h7F)
                                           ? (reg_char[6:0] - 7'h20) : 7'd0;
                         end
@@ -226,7 +236,7 @@ module mayn_fb #(
         rdata = '0;
         if (is_vram) begin
             ready = (blit_st == BLIT_IDLE) && (we || (vram_rd_valid && vram_rd_addr_q == cpu_vram_addr));
-            rdata = {{(XLEN-24){1'b0}}, rgb332_to_24(vram_a_q)};
+            rdata = {{(XLEN-24){1'b0}}, unpack_rgb24(24'(vram_a_q))};
         end else begin
             case (offset[3:0])
                 4'h0: rdata = XLEN'(FB_W_PX);
@@ -248,9 +258,9 @@ module mayn_fb #(
     // Port B: 640x480 @ 60 Hz VGA / DVI Timing & 2x Centered Integer Scaler
     // Active window: x in [64..575] (512px = 2x256), y in [48..431] (384px = 2x192)
     // ------------------------------------------------------------------------
-    logic [9:0] hcnt, vcnt;
-    logic [7:0] vram_b_q;
-    logic       in_fb_q;
+    logic [9:0]            hcnt, vcnt;
+    logic [COLOR_BITS-1:0] vram_b_q;
+    logic                  in_fb_q;
 
     /* verilator lint_off UNUSEDSIGNAL */
     wire [9:0] fb_x_off = hcnt - 10'd64;
@@ -287,7 +297,7 @@ module mayn_fb #(
         vram_b_q <= vram[scan_addr];
     end
 
-    wire [23:0] scan_rgb = in_fb_q ? rgb332_to_24(vram_b_q) : 24'h000000;
+    wire [23:0] scan_rgb = in_fb_q ? unpack_rgb24(24'(vram_b_q)) : 24'h000000;
     assign vid_r = vid_de ? scan_rgb[23:16] : 8'd0;
     assign vid_g = vid_de ? scan_rgb[15:8]  : 8'd0;
     assign vid_b = vid_de ? scan_rgb[7:0]   : 8'd0;

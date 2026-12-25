@@ -1,0 +1,127 @@
+# MAYN System Architecture
+
+This document describes the complete hardware architecture of **MAYN** (both **MAYN64** and **MAYN32**): its pure-move instruction model, per-core local address space, programmable Muxer virtual memory, system tile map, register interfaces, boot sequence, and multi-core interconnect.
+
+---
+
+## 1. Core Architectural Philosophy
+
+MAYN is a **Transport-Triggered / Pure-Move Architecture (TTA)** with a **single instruction**:
+
+```
+dst <- src
+```
+
+There are no opcodes for `ADD`, `JMP`, `CALL`, `PUSH`, `POP`, or `SYSCALL`. Instead:
+- **Arithmetic & logic** happen by moving operands into a memory-mapped ALU (`0x0010..0x001F`) and reading the desired operation's result address (each operation has its own address, so zero opcode-select writes are needed).
+- **Branches & calls** happen by moving an address into `IP` (`0x0000`). Writing to `IP` automatically saves the next instruction's address into `RP` (`0x0001`), turning every jump into a zero-overhead `CALL` if desired.
+- **Conditional execution** happens through the hardware switch register `SW` (`0x0007`), which evaluates to `(RC != 0) ? RA : RB`. Moving `SW ~> IP` is a single-instruction conditional branch.
+- **Halting** happens by moving `0 ~> IP`.
+- **Stacks, pointers, and loops** use the core's built-in signed offset adders (`[base_reg + offset]`), avoiding ALU round-trips for pointer arithmetic.
+- **I/O, shared memory, accelerators, and other cores** are all uniform **remote tiles** mapped into a core's address space via its programmable **Muxer**.
+
+---
+
+## 2. Instruction Encoding (64-bit & 32-bit)
+
+Every instruction is either a **Single-Word Instruction (SWI, `swi = 1`)** or a **Double-Word Instruction (DWI, `swi = 0`)**. Words are stored **big-endian** in `.bin` files.
+
+### MAYN64 (`XLEN = 64`)
+- **SWI (`bit 63 = 1`, 1 word):**
+  - `[63]` `swi = 1`
+  - `[62:60]` `drs` (3-bit destination base register selector; `0` = none, `1..7` = `regs[~drs]`)
+  - `[59:57]` `srs` (3-bit source base register selector; `0` = none, `1..7` = `regs[~srs]`)
+  - `[56]` `lit` (`0` = move effective address/immediate `src_eff`, `1` = load memory/register at `src_eff`)
+  - `[55:32]` `dst` (24-bit signed offset)
+  - `[31:0]` `src` (32-bit signed offset)
+- **DWI (`bit 63 = 0`, 2 words):**
+  - Word 0: `[63]=0`, `[62:60]=drs`, `[59:57]=srs`, `[56]=lit`, `[55:0]=dst` (56-bit signed offset)
+  - Word 1: `[63:0]=src` (full 64-bit value/offset)
+
+### MAYN32 (`XLEN = 32`)
+- **SWI (`bit 31 = 1`, 1 word):**
+  - `[31]=1`, `[30:28]=drs`, `[27:25]=srs`, `[24]=lit`, `[23:12]=dst` (12-bit signed), `[11:0]=src` (12-bit signed)
+- **DWI (`bit 31 = 0`, 2 words):**
+  - Word 0: `[31]=0`, `[30:28]=drs`, `[27:25]=srs`, `[24]=lit`, `[23:0]=dst` (24-bit signed)
+  - Word 1: `[31:0]=src` (full 32-bit value/offset)
+
+### Core Shadow Registers (`0x0000..0x0007`)
+
+| Addr | Name | `drs`/`srs` Code | Role |
+|---|---|---|---|
+| `0x0000` | `IP` | `7` (`~0`) | Instruction Pointer. Writing `X ~> IP` saves `IP_next` into `RP` and branches to `X`. Writing `0 ~> IP` halts the core. |
+| `0x0001` | `RP` | `6` (`~1`) | Return Pointer (automatically written on every `IP` write). |
+| `0x0002` | `SP` | `5` (`~2`) | Stack Pointer (general-purpose with offset addressing). |
+| `0x0003` | `FP` | `4` (`~3`) | Frame Pointer (general-purpose). |
+| `0x0004` | `RA` | `3` (`~4`) | General-purpose / `SW` true branch value. |
+| `0x0005` | `RB` | `2` (`~5`) | General-purpose / `SW` false branch value. |
+| `0x0006` | `RC` | `1` (`~6`) | General-purpose / `SW` condition (`RC != 0`). |
+| `0x0007` | `SW` | — | Read-only hardware switch: `(RC != 0) ? RA : RB`. |
+
+---
+
+## 3. Per-Core Local Address Map (`0x0000..0xFFFF`)
+
+Each core has a private 64K-word local window (`0x0000..0xFFFF`). Addresses `0x0000..0x003F` are zero-hop local hardware registers; `0x0040..0xFFFF` are private 1-cycle local RAM (LRAM).
+
+| Address | Module | Registers |
+|---|---|---|
+| `0x0000..0x0007` | Core Regs | `IP`, `RP`, `SP`, `FP`, `RA`, `RB`, `RC`, `SW` |
+| `0x0008..0x000F` | **Muxer** | `0x08`: `MUX_IDX` (0..7), `0x09`: `MUX_TILE` (12-bit tile ID), `0x0A`: `MUX_OFFSET` (base offset in tile), `0x0B`: `MUX_CTRL` (bit 0 = enable), `0x0C`: `CORE_ID` (R), `0x0D`: `CORE_COUNT` (R) |
+| `0x0010..0x001F` | **Local ALU** | `0x10`: `ALU_A`, `0x11`: `ALU_B`, `0x12`: `ALU_STATUS`, `0x14`: `ADD`, `0x15`: `SUB`, `0x16`: `MUL`, `0x17`: `AND`, `0x18`: `OR`, `0x19`: `XOR`, `0x1A`: `SHL`, `0x1B`: `SHR`, `0x1C`: `ASR`, `0x1D`: `EQ`, `0x1E`: `LT` (signed), `0x1F`: `LTU` (unsigned) |
+| `0x0020..0x002F` | **Timer** | `0x20`: `TIMER_CYCLES` (R), `0x21`: `TIMER_WAKE` (W), `0x22`: `TIMER_WAIT` (R: stalls core until `cycles >= wake`) |
+| `0x0030..0x0037` | **Local UART** | `0x30`: `UART_TX` (W), `0x31`: `UART_RX` (R), `0x32`: `UART_STATUS` (R: bit 0 = TX ready) |
+| `0x0038..0x003F` | **INTC** | `0x38`: `INT_VEC` (R/W), `0x39`: `INT_ENABLE` (R/W), `0x3A`: `INT_PEND` (R; W1C clears bits), `0x3B`: `INT_PERIOD` (R/W: periodic timer IRQ bit 0), `0x3C`: `INT_SW_TRIG` (W: ORs into `INT_PEND`), `0x3D`: `INT_SAVED_IP` (R), `0x3E`: `INT_RETI` (W: clears `in_irq`; if non-zero, atomically sets `IP = val` without clobbering `RP`!) |
+| `0x0040..0xFFFF` | **Local RAM** | Private dual-port BRAM (size configurable via `LOCAL_WORDS`). Word `0` holds the boot entry vector. |
+
+---
+
+## 4. Programmable Muxer & Virtual Segmentation
+
+Addresses `>= 0x10000` are decoded through the core's **8 Muxer Windows** (`win = addr[18:16] - 1`):
+
+| Virtual Range | Window | Default Reset Mapping |
+|---|---|---|
+| `0x10000..0x1FFFF` | Window 0 | Tile `0x100` (Shared SRAM), offset `0`, enabled |
+| `0x20000..0x2FFFF` | Window 1 | Tile `0x200` (Mailbox 0), offset `0`, enabled |
+| `0x30000..0x3FFFF` | Window 2 | Disabled (available for dynamic mapping) |
+| `0x40000..0x8FFFF` | Windows 3–7 | Disabled (available for dynamic mapping) |
+
+Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts the base address inside a tile, even a 32-bit MAYN core (24-bit virtual address space = 64 MB view) can address **gigabytes of physical memory** via sliding windows, and each core has independent hardware memory isolation with zero page-table walk overhead.
+
+---
+
+## 5. System Remote Tile Map (`0x100`..`0xF00`)
+
+| Tile ID | Module | RTL / Emu | Register / Memory Interface |
+|---|---|---|---|
+| `0x100` | **Shared SRAM** | Both | `0x0000..0xFFFE`: Shared word RAM. `0xFFFF`: Hardware atomic test-and-set `LOCK` (read returns old value & sets `1`; write `0` releases). |
+| `0x200..0x207` | **Mailboxes** | Both | `0x00`: `TX` (W: push word, stalls if full), `0x01`: `RX` (R: pop word, stalls if empty), `0x02`: `STATUS` (R: `[15:0]` = fill count, `bit 16` = empty, `bit 17` = full). 64-entry FWFT FIFO per mailbox. |
+| `0x300` | **Shared UART** | Both | `0x00`: `TX` (W), `0x01`: `RX` (R), `0x02`: `STATUS` (R). Allows worker cores to print to console. |
+| `0x380..0x38F` | **Core Control & IPI** (`0x380 + k`) | Both | `0x00`: `CORE_RST` (R/W: `1`=reset, `0`=boot), `0x01`: `CORE_HALTED` (R), `0x02`: `CORE_IPI` (W: ORs bitmask into core `k`'s `INT_PEND`), `0x03`: `CORE_INT_PEND` (R), `0x04`: `CORE_INT_VEC` (R/W), `0x05`: `CORE_INT_EN` (R/W), `0x06`: `CORE_LOAD_ADDR` (R/W), `0x07`: `CORE_LOAD_DATA` (W: writes core `k` LRAM & auto-increments). |
+| `0x400` | **Storage** | Both | **Emu (`mod_blk`, high-level LBA):** `0x00`: `BLK_LBA` (R/W), `0x01`: `BLK_CMD` (W: `1`=READ, `2`=WRITE), `0x02`: `BLK_STATUS` (R: `0`=OK), `0x03`: `BLK_COUNT` (R), `0x100..0x1FF`: 256-word block buffer. **RTL (`mayn_spi_sd`, raw MicroSD SPI):** `0x00`: `SD_STATUS`, `0x01`: `SD_CS`, `0x02`: `SD_CLKDIV`, `0x03`: `SD_XFER` (8-bit Mode-0 SPI, stalls on read until done), `0x100..0x17F`: 512B sector buffer. |
+| `0x500` | **DMA Engine** | Both | `0x00`: `DMA_SRC`, `0x01`: `DMA_DST`, `0x02`: `DMA_LEN`, `0x03`: `DMA_VAL` (fill value), `0x04`: `DMA_CTRL` (`1`=COPY, `2`=FILL), `0x05`: `DMA_STATUS` (`0`=idle, `1`=busy). Runs autonomously on idle Shared SRAM cycles. |
+| `0x600..0x607` | **Divider** | Both | `0x00`: `DIV_A`, `0x01`: `DIV_B`, `0x04`: `UDIV`, `0x05`: `UMOD`, `0x06`: `SDIV`, `0x07`: `SMOD`. Iterative radix-2 in RTL (stalls `ready` until done). Up to 8 instances (`-D` in emu, `N_DIV` in RTL). |
+| `0x700..0x707` | **IEEE-754 FPU** | Both | `0x00`: `FPU_A`, `0x01`: `FPU_B` (32-bit IEEE-754 bits), `0x04`: `FADD`, `0x05`: `FSUB`, `0x06`: `FMUL`, `0x07`: `FDIV`, `0x08`: `ITOF`, `0x09`: `FTOI`, `0x0A`: `FEQ`, `0x0B`: `FLT`. Optional independent `/2` CDC clock domain in RTL. Up to 8 instances (`-F` in emu, `N_FPU` in RTL). |
+| `0x800` | **Display FB + 2D Blitter** | Both | `0x00`: `WIDTH` (256), `0x01`: `HEIGHT` (192), `0x02`: `CTRL` (`1`=PRESENT, `2`=CLEAR, `3`=FILL_RECT, `4`=DRAW_CHAR), `0x03`: `FRAME`, `0x04..0x0A`: `X`, `Y`, `W`, `H`, `COLOR`, `BG` (bit24=transparent), `CHAR`. `0x0100..0xC0FF`: Direct 256×192 VRAM. Configurable `COLOR_BITS` in RTL (`8`=RGB332/48KB, `16`=RGB565/96KB, `24`=RGB888/144KB) + 8×8 font ROM + 640×480@60Hz scanout. |
+| `0x900` | **HID Input** | Both | `0x00`: `IN_COUNT`, `0x01`: `IN_POP`, `0x02`: `IN_WAIT` (blocking), `0x03..0x05`: `MOUSE_X/Y/BTN`, `0x06`: `IN_INJECT` (W). Packed 32-bit events `{type[7:0], data[23:0]}`. RTL (`mayn_ps2`) decodes Set-2 PS/2 scancodes to ASCII. |
+| `0xA00..0xA07` | **Extra Shared ALUs** | Both | Remote `mayn_alu` instances (`0x00..0x0F` identical to Local ALU) for offloading heavy parallel integer/multiply work (`-A` in emu, `N_XALU` in RTL). |
+| `0xB00..0xF00` | **Expansion / Custom** | Catalog | Reserved in `soc/catalog.toml` for Audio (`0xB00`), GPIO/I²C (`0xB80`), Ethernet (`0xC00`), Crypto (`0xD00`), NPU (`0xE00`), and user `[[custom]]` tiles (`0xF00+`). |
+
+---
+
+## 6. Boot & Multi-Core Bring-Up Architecture
+
+1. **Hardware Reset Vector:** On reset release, every core fetches word `0` of its private LRAM. If word `0 == 0`, the core enters `S_HALT`; otherwise `IP <= lram[0]` and execution begins.
+2. **Three FPGA Boot Modes** (configurable in `soc/*.toml` or `mayn_cfg --boot`):
+   - **`uart`:** Empty BRAM; host streams `.bin` packets (`'M','Y', core_id, len_lo, len_hi, words...`) over USB-UART to `mayn_uart_boot.sv`, which holds `soc_rst_n` low during load and releases reset automatically.
+   - **`standalone` (default):** Pre-bakes `build/boot_sd*.hex` (Stage-1 SD/UART bootloader) into Core 0's BRAM and `build/worker*.hex` into worker cores via `$readmemh`. Boots immediately on power-on with zero host PC, probes MicroSD (`Tile 0x400`), and still accepts live UART hot-reloads.
+   - **`image`:** Pre-bakes `build/mayncos*.hex` + `build/worker*.hex` directly into BRAM for 0-ms instant-boot MAYN-C-OS on power-on.
+3. **Dynamic Core Boot & Hardware IPI:** Any running core can map another core `k` via `Tile 0x380 + k`, assert `CORE_RST = 1`, upload any binary directly into core `k`'s fast local LRAM via `CORE_LOAD_ADDR`/`CORE_LOAD_DATA`, pre-configure `CORE_INT_VEC`/`CORE_INT_EN`, release `CORE_RST = 0`, and deliver hardware IPIs via `CORE_IPI`.
+
+---
+
+## 7. Interconnect Scaling Notes
+
+- **Current Interconnect:** Parallel per-tile round-robin crossbar in `rtl/mayn_mp_soc.sv`. Multiple cores access different tiles simultaneously in 1 cycle with zero contention.
+- **Crossover Point:** Optimal up to **~8–10 cores / ~12 tiles** (1-cycle remote latency, compact LUTs). Beyond **12–16+ cores**, a **Clustered NoC** (2–4 cores + local FPU/XALU sharing a local crossbar per cluster, with 4–6 clusters joined by a registered Ring or 2×2 Mesh) avoids global crossbar mux congestion without incurring the ~30% LUT overhead of a full 5-port router-per-tile 2D mesh.

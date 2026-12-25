@@ -5,10 +5,14 @@
 ## Usage
 
 ```sh
-./build/mayn_as [-32] [-o out.bin] [-s out.sym] <input.masm>
+./build/mayn_as [-32] [-O0|-O1|-O2] [-v] [-o out.bin] [-s out.sym] <input.masm>
 ```
 
 - `-32`: Emit 32-bit MAYN32 instructions (default is 64-bit MAYN64).
+- `-O0`: Disable peephole/optimizing passes.
+- `-O1`: Enable ISR-safe optimizations (`nop`, `fold`, `pushpop`, `dead`, `fwd`, `jnext`, `jthread`, `iprel`).
+- `-O2`: Add `alu_cse` and `regadd` (best for C code; use `-O1` if asynchronous ISRs clobber `ALU_A`/`ALU_B` without saving them).
+- `-v`: Print per-pass optimization statistics.
 - `-o out.bin`: Output big-endian binary path (default `a.out`).
 - `-s out.sym`: Optional symbol table output (`0x<addr> <label>`).
 

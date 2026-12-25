@@ -20,6 +20,7 @@ module mayn_mp_soc #(
     parameter bit PIPE_LOCAL_MUL = 1'b0,
     parameter bit FPU_HALF_CLK   = 1'b0,
     parameter bit HAS_FB         = 1'b1,
+    parameter int FB_COLOR_BITS  = 8,
     parameter bit HAS_PS2        = 1'b1,
     parameter bit HAS_SD         = 1'b1,
     parameter     BOOT_HEX       = "",
@@ -694,7 +695,7 @@ module mayn_mp_soc #(
         end
 
         if (HAS_FB) begin : gen_fb
-            mayn_fb #(.XLEN(XLEN)) u_fb (
+            mayn_fb #(.XLEN(XLEN), .COLOR_BITS(FB_COLOR_BITS)) u_fb (
                 .clk       (clk),
                 .rst_n     (rst_n),
                 .req       (fb_gnt_v),

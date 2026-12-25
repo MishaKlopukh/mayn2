@@ -17,17 +17,19 @@
 
 #define MAX_CORES     64
 #define MAX_MAILBOXES 16
+#define MAX_COMP_TILES 8
 
-#define TILE_SHARED_SRAM  0x100
-#define TILE_MAILBOX_BASE 0x200
+#define TILE_SHARED_SRAM    0x100
+#define TILE_MAILBOX_BASE   0x200
 #define TILE_SHARED_UART    0x300
 #define TILE_CORE_CTRL_BASE 0x380
 #define TILE_BLK_DEV        0x400
-#define TILE_DMA          0x500
-#define TILE_DIV          0x600
-#define TILE_FPU          0x700
-#define TILE_FB           0x800
-#define TILE_INPUT        0x900
+#define TILE_DMA            0x500
+#define TILE_DIV_BASE       0x600
+#define TILE_FPU_BASE       0x700
+#define TILE_FB             0x800
+#define TILE_INPUT          0x900
+#define TILE_XALU_BASE      0xA00
 
 typedef struct {
     mayn_word_t vec;
@@ -59,8 +61,12 @@ typedef struct {
     uint32_t      n_mailboxes;
     mod_blk_t     blk;
     mod_dma_t     dma;
-    mod_div_t     div;
-    mod_fpu_t     fpu;
+    mod_div_t     divs[MAX_COMP_TILES];
+    uint32_t      n_divs;
+    mod_fpu_t     fpus[MAX_COMP_TILES];
+    uint32_t      n_fpus;
+    mod_alu_t     xalus[MAX_COMP_TILES];
+    uint32_t      n_xalus;
     mod_input_t   input;
     mod_fb_t      fb;
     const char   *save_img_path;
@@ -108,11 +114,14 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     if (tile == TILE_DMA) {
         return mod_dma_read(&soc->dma, offset, val);
     }
-    if (tile == TILE_DIV) {
-        return mod_div_read(&soc->div, offset, val);
+    if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
+        return mod_div_read(&soc->divs[tile - TILE_DIV_BASE], offset, val);
     }
-    if (tile == TILE_FPU) {
-        return mod_fpu_read(&soc->fpu, offset, val);
+    if (tile >= TILE_FPU_BASE && tile < TILE_FPU_BASE + soc->n_fpus) {
+        return mod_fpu_read(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
+    }
+    if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
+        return mod_alu_read(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
     }
     if (tile == TILE_FB) {
         return mod_fb_read(&soc->fb, offset, val);
@@ -194,11 +203,14 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     if (tile == TILE_DMA) {
         return mod_dma_write(&soc->dma, offset, val);
     }
-    if (tile == TILE_DIV) {
-        return mod_div_write(&soc->div, offset, val);
+    if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
+        return mod_div_write(&soc->divs[tile - TILE_DIV_BASE], offset, val);
     }
-    if (tile == TILE_FPU) {
-        return mod_fpu_write(&soc->fpu, offset, val);
+    if (tile >= TILE_FPU_BASE && tile < TILE_FPU_BASE + soc->n_fpus) {
+        return mod_fpu_write(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
+    }
+    if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
+        return mod_alu_write(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
     }
     if (tile == TILE_FB) {
         return mod_fb_write(&soc->fb, offset, val);
@@ -309,6 +321,10 @@ static void usage(const char *prog) {
             "Usage: %s [options] [default.bin]\n"
             "  -n <cores>        Number of cores (default 2, max %d)\n"
             "  -b <mailboxes>    Number of mailboxes (default 4, max %d)\n"
+            "  -D <divs>         Number of hardware dividers (0x600+, default 1, max 8)\n"
+            "  -F <fpus>         Number of hardware FPUs (0x700+, default 1, max 8)\n"
+            "  -A <xalus>        Number of extra shared ALUs (0xA00+, default 0, max 8)\n"
+            "  --cfg <soc.conf>  Load counts from mayn_cfg manifest (build/mayn_soc.conf)\n"
             "  -m <cells>        Per-core local RAM cells (default 65536)\n"
             "  -s <cells>        Shared SRAM cells (default 65536)\n"
             "  -w <win_size>     Muxer window size in words (default 65536)\n"
@@ -327,6 +343,9 @@ static void usage(const char *prog) {
 int main(int argc, char **argv) {
     uint32_t n_cores = 2;
     uint32_t n_mailboxes = 4;
+    uint32_t n_divs = 1;
+    uint32_t n_fpus = 1;
+    uint32_t n_xalus = 0;
     mayn_word_t local_cells = 65536;
     mayn_word_t shared_cells = 65536;
     mayn_word_t win_size = 65536;
@@ -341,6 +360,24 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) n_cores = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-b") == 0 && i + 1 < argc) n_mailboxes = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "-D") == 0 && i + 1 < argc) n_divs = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "-F") == 0 && i + 1 < argc) n_fpus = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "-A") == 0 && i + 1 < argc) n_xalus = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "--cfg") == 0 && i + 1 < argc) {
+            FILE *cf = fopen(argv[++i], "r");
+            if (!cf) { perror(argv[i]); return 1; }
+            char ln[256];
+            while (fgets(ln, sizeof(ln), cf)) {
+                unsigned long v = 0;
+                if (sscanf(ln, "N_CORES=%lu", &v) == 1) n_cores = (uint32_t)v;
+                else if (sscanf(ln, "SHRAM_WORDS=%lu", &v) == 1 && v >= 4096) shared_cells = (mayn_word_t)v;
+                else if (sscanf(ln, "MOD_mbox=%lu", &v) == 1) n_mailboxes = (uint32_t)v;
+                else if (sscanf(ln, "MOD_div=%lu", &v) == 1) n_divs = (uint32_t)v;
+                else if (sscanf(ln, "MOD_fpu=%lu", &v) == 1) n_fpus = (uint32_t)v;
+                else if (sscanf(ln, "MOD_xalu=%lu", &v) == 1) n_xalus = (uint32_t)v;
+            }
+            fclose(cf);
+        }
         else if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) local_cells = (mayn_word_t)strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) shared_cells = (mayn_word_t)strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) win_size = (mayn_word_t)strtoull(argv[++i], NULL, 0);
@@ -374,8 +411,15 @@ int main(int argc, char **argv) {
     soc->save_img_path = save_img_path;
     mod_blk_init(&soc->blk, blk_path);
     mod_dma_init(&soc->dma);
-    mod_div_init(&soc->div);
-    mod_fpu_init(&soc->fpu);
+    if (n_divs > MAX_COMP_TILES) n_divs = MAX_COMP_TILES;
+    if (n_fpus > MAX_COMP_TILES) n_fpus = MAX_COMP_TILES;
+    if (n_xalus > MAX_COMP_TILES) n_xalus = MAX_COMP_TILES;
+    soc->n_divs = n_divs;
+    soc->n_fpus = n_fpus;
+    soc->n_xalus = n_xalus;
+    for (uint32_t i = 0; i < n_divs; i++) mod_div_init(&soc->divs[i]);
+    for (uint32_t i = 0; i < n_fpus; i++) mod_fpu_init(&soc->fpus[i]);
+    for (uint32_t i = 0; i < n_xalus; i++) mod_alu_init(&soc->xalus[i]);
     mod_input_init(&soc->input);
     mod_fb_init(&soc->fb, gui, fb_out_path, &soc->input);
 

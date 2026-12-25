@@ -18,6 +18,7 @@
 `define MAYN_CFG_PIPE_LOCAL_MUL 1'b0
 `define MAYN_CFG_FPU_HALF_CLK   1'b1
 `define MAYN_CFG_HAS_FB         1'b1
+`define MAYN_CFG_FB_COLOR_BITS  8
 `define MAYN_CFG_HAS_PS2        1'b1
 `define MAYN_CFG_HAS_SD         1'b1
 `define MAYN_CFG_BOOT_HEX       ""
@@ -39,6 +40,7 @@ module mayn_fpga_top #(
     parameter bit PIPE_LOCAL_MUL = `MAYN_CFG_PIPE_LOCAL_MUL,
     parameter bit FPU_HALF_CLK   = `MAYN_CFG_FPU_HALF_CLK,
     parameter bit HAS_FB         = `MAYN_CFG_HAS_FB,
+    parameter int FB_COLOR_BITS  = `MAYN_CFG_FB_COLOR_BITS,
     parameter bit HAS_PS2        = `MAYN_CFG_HAS_PS2,
     parameter bit HAS_SD         = `MAYN_CFG_HAS_SD,
     parameter     BOOT_HEX       = `MAYN_CFG_BOOT_HEX,
@@ -116,6 +118,7 @@ module mayn_fpga_top #(
         .PIPE_LOCAL_MUL (PIPE_LOCAL_MUL),
         .FPU_HALF_CLK   (FPU_HALF_CLK),
         .HAS_FB         (HAS_FB),
+        .FB_COLOR_BITS  (FB_COLOR_BITS),
         .HAS_PS2        (HAS_PS2),
         .HAS_SD         (HAS_SD),
         .BOOT_HEX       (BOOT_HEX),

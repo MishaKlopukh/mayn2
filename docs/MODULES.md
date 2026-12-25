@@ -1,81 +1,34 @@
 # MAYN Standard Memory-Mapped Modules
 
-All modules connect to the NoC/muxer via the standard word-addressed `valid`/`ready`/`we` interface (`docs/NETWORK.md`). Modules use **non-blocking writes** (returning `ready = 1` immediately) and **blocking-on-read** for results when computation is in flight.
+All MAYN modules expose a uniform word-addressed `req`/`we`/`offset`/`wdata`/`rdata`/`ready` interface. Writes are non-blocking where possible, and reads stall (`ready = 0` / `BUS_STALL`) whenever a multi-cycle operation or FIFO is not ready.
+
+> For the complete system-wide Tile Address Map (`0x100..0xF00`), per-core local map (`0x0000..0x003F`), and measured FPGA resource costs, see **[docs/ARCHITECTURE.md](ARCHITECTURE.md)** and **[docs/RTL_AND_FPGA.md](RTL_AND_FPGA.md)**.
 
 ---
 
-## 1. ALU Module
+## Per-Core Local Modules (`0x0008..0x003F`)
 
-Because MAYN has no arithmetic opcodes, computation is offloaded to memory-mapped ALU modules. Each operation has its own read address—reading that address returns the operation's result directly without needing a separate `CMD` write. Writing to either `OP_A` or `OP_B` speculatively starts multi-cycle operations (such as `MUL`), while combinational operations (`ADD`, `SUB`, logic, shifts, comparisons) are ready immediately.
-
-| Offset | Name | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `0x00` | `OP_A` | R/W | First operand |
-| `0x01` | `OP_B` | R/W | Second operand |
-| `0x02` | `STATUS` | R | Bit 0: `busy`, Bit 1: `zero`, Bit 2: `carry/overflow` |
-| `0x04` | `ADD` | R | `OP_A + OP_B` (stalls `ready = 0` until complete) |
-| `0x05` | `SUB` | R | `OP_A - OP_B` |
-| `0x06` | `MUL` | R | `OP_A * OP_B` |
-| `0x07` | `AND` | R | `OP_A & OP_B` |
-| `0x08` | `OR` | R | `OP_A \| OP_B` |
-| `0x09` | `XOR` | R | `OP_A ^ OP_B` |
-| `0x0A` | `SHL` | R | `OP_A << OP_B` |
-| `0x0B` | `SHR` | R | `OP_A >> OP_B` (logical) |
-| `0x0C` | `ASR` | R | `OP_A >>> OP_B` (arithmetic) |
-| `0x0D` | `EQ` | R | `OP_A == OP_B ? 1 : 0` |
-| `0x0E` | `LT` | R | `OP_A < OP_B ? 1 : 0` (signed) |
-| `0x0F` | `LTU` | R | `OP_A < OP_B ? 1 : 0` (unsigned) |
+- **Muxer (`0x0008..0x000F`):** `MUX_IDX` (`0x08`), `MUX_TILE` (`0x09`), `MUX_OFFSET` (`0x0A`), `MUX_CTRL` (`0x0B`), `CORE_ID` (`0x0C`), `CORE_COUNT` (`0x0D`).
+- **Local Zero-Hop ALU (`0x0010..0x001F`):** `OP_A` (`0x00`), `OP_B` (`0x01`), `STATUS` (`0x02`), `ADD` (`0x04`), `SUB` (`0x05`), `MUL` (`0x06`, configurable `comb`/`pipe`/`none` in RTL), `AND` (`0x07`), `OR` (`0x08`), `XOR` (`0x09`), `SHL` (`0x0A`), `SHR` (`0x0B`), `ASR` (`0x0C`), `EQ` (`0x0D`), `LT` (`0x0E`), `LTU` (`0x0F`).
+- **Timer (`0x0020..0x002F`):** `CYCLES` (`0x00`), `WAKE_AT` (`0x01`), `WAIT` (`0x02`, stalls until `CYCLES >= WAKE_AT`).
+- **Local UART (`0x0030..0x0037`):** `TX_DATA` (`0x00`), `RX_DATA` (`0x01`), `STATUS` (`0x02`).
+- **Interrupt Controller (`0x0038..0x003F`):** `INT_VEC` (`0x00`), `INT_ENABLE` (`0x01`), `INT_PEND` (`0x02`, W1C), `INT_PERIOD` (`0x03`), `INT_SW_TRIG` (`0x04`), `INT_SAVED_IP` (`0x05`), `INT_RETI` (`0x06`, atomic RP-preserving return).
 
 ---
 
-## 2. Shared SRAM / Memory Tile
+## Standard Remote Tiles (`0x100..0xA00+`)
 
-| Offset | Name | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `0x0000 .. N-1` | `MEM` | R/W | Word-addressed SRAM array |
-| `N` | `LOCK` | R/W | Test-and-set mutex: reading returns `0` and atomically sets to `1`; writing `0` releases |
-
----
-
-## 3. Mailbox / Inter-Core FIFO
-
-Provides low-overhead message passing between cores without polling shared RAM.
-
-| Offset | Name | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `0x00` | `TX` | W | Push word into FIFO (stalls if full) |
-| `0x01` | `RX` | R | Pop word from FIFO (stalls if empty) |
-| `0x02` | `STATUS` | R | `[15:0]` = current fill count, Bit 16: `empty`, Bit 17: `full` |
-
----
-
-## 4. Timer / Sleep Module
-
-| Offset | Name | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `0x00` | `CYCLES` | R | Free-running cycle counter |
-| `0x01` | `WAKE_AT` | W | Set target cycle count |
-| `0x02` | `WAIT` | R | Stalls `ready = 0` until `CYCLES >= WAKE_AT` (zero-power/zero-busy-wait sleep) |
-
----
-
-## 5. UART / Console I/O
-
-| Offset | Name | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `0x00` | `TX_DATA` | W | Write byte/word to transmit (stalls if TX FIFO full) |
-| `0x01` | `RX_DATA` | R | Read received byte/word (stalls if RX FIFO empty) |
-| `0x02` | `STATUS` | R | Bit 0: `rx_ready`, Bit 1: `tx_full` |
-
----
-
-## 6. eFPGA Region Wrapper
-
-Allows chip users to load custom hardware accelerators into an embedded FPGA fabric tile.
-
-| Offset | Name | Access | Description |
-| :--- | :--- | :--- | :--- |
-| `0x00` | `CTRL` | R/W | Bit 0: `reset_fabric`, Bit 1: `enable`, Bit 2: `reconfig_start` |
-| `0x01` | `BITSTREAM` | W | Stream bitstream words into eFPGA configuration port |
-| `0x02` | `STATUS` | R | Bit 0: `configured`, Bit 1: `user_busy` |
-| `0x10 ..` | `USER_MMIO` | R/W | Passed directly to user logic inside the eFPGA (`valid`/`ready`/`we`) |
+| Tile | Module | Summary |
+|---|---|---|
+| `0x100` | **Shared SRAM** | Dual-port shared RAM (`0x0000..0xFFFE`) + atomic test-and-set `LOCK` (`0xFFFF`). |
+| `0x200..0x207` | **Mailboxes** | 64-entry FWFT FIFOs: `0x00` `TX` (W), `0x01` `RX` (R), `0x02` `STATUS` (`[15:0]=count`, `bit 16=empty`, `bit 17=full`). |
+| `0x300` | **Shared UART** | Console TX/RX accessible from worker cores. |
+| `0x380..0x38F` | **Core Control & IPI** (`0x380 + k`) | Remote per-core reset (`0x00`), halt status (`0x01`), hardware IPI (`0x02`), remote INTC config (`0x03..0x05`), and private LRAM loader (`0x06..0x07`). |
+| `0x400` | **Storage** | Emulator: LBA block disk (`mod_blk`). RTL: Mode-0 MicroSD SPI master + 512B sector buffer (`mayn_spi_sd`). |
+| `0x500` | **DMA Engine** | Autonomous `COPY` and `FILL` engine stealing idle Shared SRAM cycles. |
+| `0x600..0x607` | **Divider** | Iterative radix-2 signed/unsigned division & modulo (`UDIV`, `UMOD`, `SDIV`, `SMOD`). |
+| `0x700..0x707` | **IEEE-754 FPU** | 2-stage pipelined single-precision `FADD`, `FSUB`, `FMUL`, `FDIV`, `ITOF`, `FTOI`, `FEQ`, `FLT`; optional `/2` async CDC clock domain in RTL. |
+| `0x800` | **Display FB + 2D Blitter** | 256×192 framebuffer (`COLOR_BITS = 8|16|24` in RTL for 48/96/144 KB BRAM), hardware `CLEAR`/`FILL_RECT`/`DRAW_CHAR` (8×8 font ROM), 640×480@60Hz VGA/TMDS scanout. |
+| `0x900` | **HID Input** | 64/256-entry packed event FIFO (`IN_COUNT`, `IN_POP`, `IN_WAIT`, `MOUSE_X/Y/BTN`, `IN_INJECT`); PS/2 Set-2 keyboard receiver in RTL. |
+| `0xA00..0xA07` | **Extra Shared ALUs** | Additional remote `mayn_alu` tiles for parallel integer/multiply offloading. |
+| `ext RAM` | **SDRAM Controller** | 16-bit `MT48LC16M16` SDRAM controller + direct-mapped BRAM cache (`rtl/mayn_sdram.sv`). |
