@@ -12,9 +12,9 @@ endif
 EMU_SRCS = emu/mayn_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c
 SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_blk.c emu/mod_dma.c emu/mod_div.c emu/mod_fpu.c emu/mod_input.c emu/mod_fb.c
 
-BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as
+BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc
 
-.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui
+.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc
 
 all: $(BINS)
 
@@ -37,6 +37,9 @@ $(BUILD)/mayn_asm: tools/mayn_asm.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
 
 $(BUILD)/mayn_as: tools/mayn_as.c | $(BUILD)
+	$(CC) $(CFLAGS) $< -o $@
+
+$(BUILD)/mayn_cc: tools/mayn_cc.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
 
 test: all
@@ -176,6 +179,22 @@ test-gui: os-image
 
 run-gui: os-image
 	@printf 'OS-BOOT GUI-RUN SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/gui_demo.fth - | $(BUILD)/mayn_soc_emu -n 2 -G -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin
+
+test-cc: all rtl-mp
+	@echo "--- MAYN-CC C Suite (64b, 32b, and 32b/64b Verilator RTL) ---"
+	$(BUILD)/mayn_cc -o $(BUILD)/c01.masm examples/c/01_suite.c
+	$(BUILD)/mayn_as -o $(BUILD)/c01_64.bin $(BUILD)/c01.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/c01_32.bin $(BUILD)/c01.masm
+	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/c01_64.bin
+	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/c01_32.bin
+	$(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/c01_32.bin
+	$(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/c01_64.bin
+	@echo "--- MAYN-CC Mandelbrot Fractal on Display Tile (64b & 32b) ---"
+	$(BUILD)/mayn_cc -o $(BUILD)/c02.masm examples/c/02_mandelbrot.c
+	$(BUILD)/mayn_as -o $(BUILD)/c02_64.bin $(BUILD)/c02.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/c02_32.bin $(BUILD)/c02.masm
+	$(BUILD)/mayn_soc_emu -n 1 --fb-out $(BUILD)/mandelbrot64.ppm $(BUILD)/c02_64.bin
+	$(BUILD)/mayn32_soc_emu -n 1 --fb-out $(BUILD)/mandelbrot32.ppm $(BUILD)/c02_32.bin
 
 clean:
 	rm -rf $(BUILD)

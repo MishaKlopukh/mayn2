@@ -63,8 +63,8 @@ main:
     3           ~> INT_ENABLE   // Enable bit 0 (Timer) + bit 1 (Software)
     2           ~> INT_TRIG     // Fire software IRQ (bit 1)!
 
-    // Now enable periodic timer IRQ every 30 cycles and wait until VAR_IRQS >= 4
-    30          ~> INT_PERIOD
+    // Now enable periodic timer IRQ every 80 cycles and wait until VAR_IRQS >= 4
+    80          ~> INT_PERIOD
 wait_irqs:
     LT #VAR_IRQS, 4, RC
     JMP_IF #RC, wait_irqs

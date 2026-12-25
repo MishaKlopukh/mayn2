@@ -10,7 +10,8 @@ module mayn_mp_soc #(
     parameter int XLEN        = 32,
     parameter int N_CORES     = 4,
     parameter int N_MBOX      = 4,
-    parameter int LOCAL_WORDS = 65536
+    parameter int LOCAL_WORDS = 65536,
+    parameter int SHRAM_WORDS = 65535
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -110,8 +111,13 @@ module mayn_mp_soc #(
                 .dbg_regs     (dbg_unused)
             );
 
-            // Local SRAM (dual-port: imem read + dmem R/W)
+            // Local SRAM (true synchronous dual-port BRAM: infers RAMB36E1 / DP16KD!)
+            localparam int LAW = $clog2(LOCAL_WORDS);
             logic [XLEN-1:0] lram [0:LOCAL_WORDS-1];
+            logic [XLEN-1:0] lram_iq, lram_dq;
+            logic            lram_iv, lram_dv;
+            logic [LAW-1:0]  lram_ia, lram_da;
+
             wire d_local = dmem_valid[c] && (dmem_addr[c] < WIN_SIZE);
             wire i_local = imem_valid[c] && (imem_addr[c] < WIN_SIZE);
 
@@ -200,12 +206,36 @@ module mayn_mp_soc #(
                 end
             end
 
-            // Local RAM write
+            // True synchronous dual-port BRAM read/write (no async reset on lram!)
+            wire lram_wr_same = ram_sel && dmem_we[c] && (dmem_addr[c][LAW-1:0] == imem_addr[c][LAW-1:0]);
+            wire lram_ihit    = lram_iv && (lram_ia == imem_addr[c][LAW-1:0]) && !lram_wr_same;
+            wire lram_dhit    = lram_dv && (lram_da == dmem_addr[c][LAW-1:0]);
+
             always_ff @(posedge clk) begin
                 if (load_we && int'(load_core) == c) begin
-                    lram[load_addr] <= load_wdata;
+                    lram[load_addr[LAW-1:0]] <= load_wdata;
                 end else if (ram_sel && dmem_we[c]) begin
-                    lram[dmem_addr[c][15:0]] <= dmem_wdata[c];
+                    lram[dmem_addr[c][LAW-1:0]] <= dmem_wdata[c];
+                end
+                lram_iq <= lram[imem_addr[c][LAW-1:0]];
+                lram_dq <= lram[dmem_addr[c][LAW-1:0]];
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    lram_iv <= 1'b0;
+                    lram_ia <= '0;
+                    lram_dv <= 1'b0;
+                    lram_da <= '0;
+                end else begin
+                    lram_iv <= i_local && !lram_wr_same;
+                    lram_ia <= imem_addr[c][LAW-1:0];
+                    if (ram_sel && !dmem_we[c]) begin
+                        lram_dv <= !lram_dhit;
+                        lram_da <= dmem_addr[c][LAW-1:0];
+                    end else begin
+                        lram_dv <= 1'b0;
+                    end
                 end
             end
 
@@ -233,8 +263,8 @@ module mayn_mp_soc #(
             // Instruction read mux
             always_comb begin
                 if (i_local) begin
-                    imem_rdata[c] = lram[imem_addr[c][15:0]];
-                    imem_ready[c] = 1'b1;
+                    imem_rdata[c] = lram_iq;
+                    imem_ready[c] = lram_ihit;
                 end else if (i_remote) begin
                     imem_rdata[c] = rem_rdata_c[c];
                     imem_ready[c] = !rem_is_dmem[c] && rem_ready_c[c];
@@ -272,7 +302,8 @@ module mayn_mp_soc #(
                             default: dmem_rdata[c] = '0;
                         endcase
                     end else begin
-                        dmem_rdata[c] = lram[dmem_addr[c][15:0]];
+                        dmem_rdata[c] = lram_dq;
+                        dmem_ready[c] = dmem_we[c] ? 1'b1 : lram_dhit;
                     end
                 end else if (d_remote) begin
                     dmem_rdata[c] = rem_rdata_c[c];
@@ -330,6 +361,7 @@ module mayn_mp_soc #(
     wire dma_sram_gnt = dma_sram_req && !sram_gnt_v;
     wire sram_req     = sram_gnt_v || dma_sram_gnt;
     logic [XLEN-1:0] sram_rdata;
+    logic            sram_ready;
 
     mayn_dma #(.XLEN(XLEN)) u_dma (
         .clk         (clk),
@@ -345,17 +377,19 @@ module mayn_mp_soc #(
         .sram_offset (dma_sram_offset),
         .sram_wdata  (dma_sram_wdata),
         .sram_rdata  (sram_rdata),
+        .sram_ready  (sram_ready),
         .sram_grant  (dma_sram_gnt)
     );
 
-    mayn_sram #(.XLEN(XLEN), .WORDS(65535)) u_shram (
+    mayn_sram #(.XLEN(XLEN), .WORDS(SHRAM_WORDS)) u_shram (
         .clk    (clk),
         .rst_n  (rst_n),
         .req    (sram_req),
         .we     (sram_gnt_v ? rem_we[sram_gnt_id]     : dma_sram_we),
         .offset (sram_gnt_v ? rem_offset[sram_gnt_id] : dma_sram_offset),
         .wdata  (sram_gnt_v ? rem_wdata[sram_gnt_id]  : dma_sram_wdata),
-        .rdata  (sram_rdata)
+        .rdata  (sram_rdata),
+        .ready  (sram_ready)
     );
 
     // Mailboxes (Tiles 0x200 .. 0x200 + N_MBOX - 1)
@@ -418,7 +452,7 @@ module mayn_mp_soc #(
             rem_ready_c[c2] = 1'b0;
             if (sram_gnt_v && (int'(sram_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = sram_rdata;
-                rem_ready_c[c2] = 1'b1;
+                rem_ready_c[c2] = sram_ready;
             end else if (dma_gnt_v && (int'(dma_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = dma_reg_rdata;
                 rem_ready_c[c2] = dma_reg_ready;

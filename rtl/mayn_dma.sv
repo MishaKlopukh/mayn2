@@ -21,6 +21,7 @@ module mayn_dma #(
     output logic [15:0]     sram_offset,
     output logic [XLEN-1:0] sram_wdata,
     input  logic [XLEN-1:0] sram_rdata,
+    input  logic            sram_ready,
     input  logic            sram_grant
 );
     typedef enum logic [1:0] { D_IDLE, D_READ, D_WRITE } dstate_t;
@@ -59,7 +60,7 @@ module mayn_dma #(
             end else begin
                 case (state)
                     D_READ: begin
-                        if (sram_grant) begin
+                        if (sram_grant && sram_ready) begin
                             buf_q <= sram_rdata;
                             state <= D_WRITE;
                         end
