@@ -1,0 +1,463 @@
+# MAYN Hardware Catalog (Boards & Modular Tiles)
+# Calibrated to measured Yosys synthesis numbers (Lattice ECP5 & Xilinx Artix-7).
+# Add new [[board]] or [[module]] entries here without recompiling mayn_cfg.
+
+# ============================================================================
+# FPGA Board Presets
+# ============================================================================
+
+[[board]]
+id           = "ulx3s-85f"
+name         = "Radiona ULX3S-85F (ECP5-85F)"
+family       = "ecp5"
+luts         = 83640
+ffs          = 83640
+dsps         = 156
+bram_kb      = 416
+bram_gran_kb = 2
+base_mhz_32  = 105
+base_mhz_64  = 88
+defaults     = "hdmi=1,usb-hid=1,sd-spi=1,sdram=1,audio=1"
+notes        = "32MB SDRAM, HDMI(GPDI), USB-OTG, MicroSD, Audio, ESP32; native macOS open tools"
+
+[[board]]
+id           = "ulx3s-45f"
+name         = "Radiona ULX3S-45F (ECP5-45F)"
+family       = "ecp5"
+luts         = 43848
+ffs          = 43848
+dsps         = 72
+bram_kb      = 216
+bram_gran_kb = 2
+base_mhz_32  = 105
+base_mhz_64  = 88
+defaults     = "hdmi=1,usb-hid=1,sd-spi=1,sdram=1,audio=1"
+notes        = "32MB SDRAM, HDMI(GPDI), USB-OTG, MicroSD, Audio, ESP32"
+
+[[board]]
+id           = "ulx3s-12f"
+name         = "Radiona ULX3S-12F (ECP5-12F)"
+family       = "ecp5"
+luts         = 12096
+ffs          = 12096
+dsps         = 28
+bram_kb      = 64
+bram_gran_kb = 2
+base_mhz_32  = 105
+base_mhz_64  = 88
+defaults     = "hdmi=1,ps2=1,sd-spi=1,sdram=1"
+notes        = "Compact ECP5-12F with 32MB SDRAM & HDMI (1-2 cores)"
+
+[[board]]
+id           = "orangecrab-85f"
+name         = "GSG OrangeCrab-85F (ECP5-85F)"
+family       = "ecp5"
+luts         = 83640
+ffs          = 83640
+dsps         = 156
+bram_kb      = 416
+bram_gran_kb = 2
+base_mhz_32  = 105
+base_mhz_64  = 88
+defaults     = "usb-hid=1,sd-spi=1,ddr3=1"
+notes        = "128MB DDR3L, native USB, MicroSD (Feather form factor; video via wing)"
+
+[[board]]
+id           = "basys3"
+name         = "Digilent Basys 3 (Artix-7 XC7A35T)"
+family       = "xc7"
+luts         = 20800
+ffs          = 41600
+dsps         = 90
+bram_kb      = 200
+bram_gran_kb = 4
+base_mhz_32  = 145
+base_mhz_64  = 118
+defaults     = "vga=1,ps2=1"
+notes        = "On-board VGA + USB-HID(PS/2) keyboard/mouse; no DRAM (add qspi-psram via PMOD)"
+
+[[board]]
+id           = "arty-a7-35t"
+name         = "Digilent Arty A7-35T (Artix-7 XC7A35T)"
+family       = "xc7"
+luts         = 20800
+ffs          = 41600
+dsps         = 90
+bram_kb      = 200
+bram_gran_kb = 4
+base_mhz_32  = 145
+base_mhz_64  = 118
+defaults     = "vga=1,ps2=1,sd-spi=1,ddr3=1"
+notes        = "256MB DDR3 + Ethernet; video/SD/PS2 via PMODs"
+
+[[board]]
+id           = "arty-a7-100t"
+name         = "Digilent Arty A7-100T (Artix-7 XC7A100T)"
+family       = "xc7"
+luts         = 63400
+ffs          = 126800
+dsps         = 240
+bram_kb      = 540
+bram_gran_kb = 4
+base_mhz_32  = 145
+base_mhz_64  = 118
+defaults     = "vga=1,usb-hid=1,sd-spi=1,ddr3=1,audio=1"
+notes        = "256MB DDR3 + Ethernet + big XC7A100T fabric; video/SD via PMODs"
+
+[[board]]
+id           = "nexys-a7-100t"
+name         = "Digilent Nexys A7-100T (Artix-7 XC7A100T)"
+family       = "xc7"
+luts         = 63400
+ffs          = 126800
+dsps         = 240
+bram_kb      = 540
+bram_gran_kb = 4
+base_mhz_32  = 145
+base_mhz_64  = 118
+defaults     = "vga=1,ps2=1,sd-spi=1,ddr3=1,audio=1"
+notes        = "128MB DDR2 + on-board VGA, USB-HID(PS/2), MicroSD, Audio, Ethernet"
+
+# ============================================================================
+# Synthesizable RTL Compute Tiles (Measured Yosys)
+# ============================================================================
+
+[[module]]
+id           = "mbox"
+desc         = "FIFO Mailbox (64w)"
+category     = "rtl"
+tile_base    = 0x200
+ecp5_lut32   = 139
+ecp5_lut64   = 210
+xc7_lut32    = 67
+xc7_lut64    = 110
+ff32         = 48
+ff64         = 80
+ecp5_bram_kb = 2
+xc7_bram_kb  = 0
+default_qty  = 4
+
+[[module]]
+id          = "uart"
+desc        = "115200-baud UART"
+category    = "rtl"
+tile_base   = 0x300
+ecp5_lut32  = 72
+ecp5_lut64  = 72
+xc7_lut32   = 46
+xc7_lut64   = 46
+ff32        = 55
+ff64        = 55
+default_qty = 1
+
+[[module]]
+id          = "dma"
+desc        = "DMA Block Transfer Engine"
+category    = "rtl"
+tile_base   = 0x500
+ecp5_lut32  = 215
+ecp5_lut64  = 340
+xc7_lut32   = 220
+xc7_lut64   = 310
+ff32        = 150
+ff64        = 260
+default_qty = 1
+
+[[module]]
+id          = "div"
+desc        = "Iterative Radix-2 Divider"
+category    = "rtl"
+tile_base   = 0x600
+ecp5_lut32  = 642
+ecp5_lut64  = 1028
+xc7_lut32   = 376
+xc7_lut64   = 649
+ff32        = 210
+ff64        = 396
+default_qty = 1
+
+[[module]]
+id          = "fpu"
+desc        = "IEEE-754 Single-Prec FPU"
+category    = "rtl"
+tile_base   = 0x700
+ecp5_lut32  = 1755
+ecp5_lut64  = 1755
+xc7_lut32   = 1425
+xc7_lut64   = 1425
+ff32        = 420
+ff64        = 420
+ecp5_dsp32  = 4
+ecp5_dsp64  = 4
+xc7_dsp32   = 2
+xc7_dsp64   = 2
+default_qty = 1
+
+[[module]]
+id          = "xalu"
+desc        = "Extra Shared Remote ALU"
+category    = "rtl"
+tile_base   = 0xA00
+ecp5_lut32  = 886
+ecp5_lut64  = 1858
+xc7_lut32   = 570
+xc7_lut64   = 1064
+ff32        = 64
+ff64        = 128
+ecp5_dsp32  = 3
+ecp5_dsp64  = 10
+xc7_dsp32   = 3
+xc7_dsp64   = 10
+default_qty = 0
+
+# ============================================================================
+# PC I/O & Memory Peripheral Tiles (Measured Yosys for RTL modules)
+# ============================================================================
+
+[[module]]
+id           = "sd-spi"
+desc         = "MicroSD SPI + 512B Sector Buf"
+category     = "io"
+tile_base    = 0x400
+ecp5_lut32   = 122
+ecp5_lut64   = 122
+xc7_lut32    = 56
+xc7_lut64    = 56
+ff32         = 113
+ff64         = 113
+ecp5_bram_kb = 2
+xc7_bram_kb  = 0
+
+[[module]]
+id           = "hdmi"
+desc         = "FB + 2D Blitter + 640x480 + 3xTMDS"
+category     = "io"
+tile_base    = 0x800
+ecp5_lut32   = 800
+ecp5_lut64   = 800
+xc7_lut32    = 347
+xc7_lut64    = 347
+ff32         = 259
+ff64         = 259
+ecp5_bram_kb = 48
+xc7_bram_kb  = 48
+
+[[module]]
+id           = "vga"
+desc         = "FB + 2D Blitter + 640x480 VGA"
+category     = "io"
+tile_base    = 0x820
+ecp5_lut32   = 371
+ecp5_lut64   = 371
+xc7_lut32    = 212
+xc7_lut64    = 212
+ff32         = 214
+ff64         = 214
+ecp5_bram_kb = 48
+xc7_bram_kb  = 48
+
+[[module]]
+id           = "fb-bram48"
+desc         = "Extra 48KB BRAM Framebuffer"
+category     = "io"
+tile_base    = 0x000
+ecp5_lut32   = 40
+ecp5_lut64   = 40
+xc7_lut32    = 25
+xc7_lut64    = 25
+ff32         = 16
+ff64         = 16
+ecp5_bram_kb = 48
+xc7_bram_kb  = 48
+
+[[module]]
+id           = "usb-hid"
+desc         = "USB-HID Low-Speed Host + FIFO"
+category     = "io"
+tile_base    = 0x900
+ecp5_lut32   = 1600
+ecp5_lut64   = 1600
+xc7_lut32    = 950
+xc7_lut64    = 950
+ff32         = 520
+ff64         = 520
+ecp5_bram_kb = 2
+xc7_bram_kb  = 4
+
+[[module]]
+id           = "ps2"
+desc         = "PS/2 Keyboard + ASCII + FIFO"
+category     = "io"
+tile_base    = 0x920
+ecp5_lut32   = 287
+ecp5_lut64   = 287
+xc7_lut32    = 124
+xc7_lut64    = 124
+ff32         = 120
+ff64         = 120
+ecp5_bram_kb = 2
+xc7_bram_kb  = 0
+
+[[module]]
+id           = "sdram"
+desc         = "16-bit SDRAM Ctrl + 4KB Cache"
+category     = "io"
+tile_base    = 0x000
+ecp5_lut32   = 322
+ecp5_lut64   = 322
+xc7_lut32    = 197
+xc7_lut64    = 197
+ff32         = 346
+ff64         = 346
+ecp5_bram_kb = 6
+xc7_bram_kb  = 6
+
+[[module]]
+id           = "qspi-psram"
+desc         = "QSPI PSRAM Ctrl + 8KB Cache"
+category     = "io"
+tile_base    = 0x000
+ecp5_lut32   = 450
+ecp5_lut64   = 450
+xc7_lut32    = 300
+xc7_lut64    = 300
+ff32         = 210
+ff64         = 210
+ecp5_bram_kb = 8
+xc7_bram_kb  = 8
+
+[[module]]
+id           = "ddr3"
+desc         = "DDR3 Ctrl (LiteDRAM) + 16KB Cache"
+category     = "io"
+tile_base    = 0x000
+ecp5_lut32   = 4200
+ecp5_lut64   = 4200
+xc7_lut32    = 3400
+xc7_lut64    = 3400
+ff32         = 2200
+ff64         = 2200
+ecp5_bram_kb = 24
+xc7_bram_kb  = 24
+
+[[module]]
+id           = "audio"
+desc         = "Stereo DAC Audio + FIFO"
+category     = "io"
+tile_base    = 0xB00
+ecp5_lut32   = 300
+ecp5_lut64   = 300
+xc7_lut32    = 180
+xc7_lut64    = 180
+ff32         = 110
+ff64         = 110
+ecp5_bram_kb = 2
+xc7_bram_kb  = 4
+
+# ============================================================================
+# Planned / Future Accelerator Tiles
+# ============================================================================
+
+[[module]]
+id         = "fpu64"
+desc       = "IEEE-754 Double-Prec FPU"
+category   = "accel"
+tile_base  = 0x780
+ecp5_lut32 = 3400
+ecp5_lut64 = 3400
+xc7_lut32  = 2300
+xc7_lut64  = 2300
+ff32       = 950
+ff64       = 950
+ecp5_dsp32 = 11
+ecp5_dsp64 = 11
+xc7_dsp32  = 9
+xc7_dsp64  = 9
+
+[[module]]
+id         = "simd4"
+desc       = "4-Lane 32b SIMD Vector ALU"
+category   = "accel"
+tile_base  = 0xA80
+ecp5_lut32 = 3400
+ecp5_lut64 = 3400
+xc7_lut32  = 2100
+xc7_lut64  = 2100
+ff32       = 640
+ff64       = 640
+ecp5_dsp32 = 12
+ecp5_dsp64 = 12
+xc7_dsp32  = 12
+xc7_dsp64  = 12
+
+[[module]]
+id           = "blitter2d"
+desc         = "2D Sprite / Rect Blitter"
+category     = "accel"
+tile_base    = 0x880
+ecp5_lut32   = 900
+ecp5_lut64   = 900
+xc7_lut32    = 550
+xc7_lut64    = 550
+ff32         = 340
+ff64         = 340
+ecp5_bram_kb = 4
+xc7_bram_kb  = 4
+
+[[module]]
+id         = "gpio-i2c"
+desc       = "GPIO + I2C + SPI Sensor Hub"
+category   = "accel"
+tile_base  = 0xB80
+ecp5_lut32 = 350
+ecp5_lut64 = 350
+xc7_lut32  = 220
+xc7_lut64  = 220
+ff32       = 180
+ff64       = 180
+
+[[module]]
+id           = "eth-mac"
+desc         = "Ethernet MAC + TX/RX FIFOs"
+category     = "accel"
+tile_base    = 0xC00
+ecp5_lut32   = 1800
+ecp5_lut64   = 1800
+xc7_lut32    = 1100
+xc7_lut64    = 1100
+ff32         = 900
+ff64         = 900
+ecp5_bram_kb = 8
+xc7_bram_kb  = 8
+
+[[module]]
+id           = "aes-sha"
+desc         = "AES-256 + SHA-256 Crypto Tile"
+category     = "accel"
+tile_base    = 0xD00
+ecp5_lut32   = 2600
+ecp5_lut64   = 2600
+xc7_lut32    = 1550
+xc7_lut64    = 1550
+ff32         = 1100
+ff64         = 1100
+ecp5_bram_kb = 4
+xc7_bram_kb  = 4
+
+[[module]]
+id           = "npu-mac"
+desc         = "4x4 Int8 Systolic Matrix MAC"
+category     = "accel"
+tile_base    = 0xE00
+ecp5_lut32   = 2200
+ecp5_lut64   = 2200
+xc7_lut32    = 1400
+xc7_lut64    = 1400
+ff32         = 900
+ff64         = 900
+ecp5_dsp32   = 16
+ecp5_dsp64   = 16
+xc7_dsp32    = 16
+xc7_dsp64    = 16
+ecp5_bram_kb = 8
+xc7_bram_kb  = 8

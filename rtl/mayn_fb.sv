@@ -1,0 +1,256 @@
+// Synthesizable MAYN Framebuffer Display & 2D Blitter Tile (Tile 0x800)
+// Register-compatible with emu/mod_fb.c:
+//   0x00: FB_WIDTH  (R)   = 256
+//   0x01: FB_HEIGHT (R)   = 192
+//   0x02: FB_CTRL   (W)   = 1:PRESENT, 2:CLEAR, 3:FILL_RECT
+//   0x03: FB_FRAME  (R)   = Presented frame counter
+//   0x04: FB_X      (R/W) = Blitter X (0..255)
+//   0x05: FB_Y      (R/W) = Blitter Y (0..191)
+//   0x06: FB_W      (R/W) = Blitter W
+//   0x07: FB_H      (R/W) = Blitter H
+//   0x08: FB_COLOR  (R/W) = 24-bit 0x00RRGGBB foreground color
+//   0x09: FB_BG     (R/W) = 24-bit 0x00RRGGBB background color
+//   0x0A: FB_CHAR   (R/W) = Character register (auto-advances FB_X += 8 on cmd 4)
+//   0x0100..0xC0FF: Direct 256x192 pixel VRAM (stored as 8-bit RGB332 in 48KB BRAM)
+//
+// Video scanout: 640x480 @ 60Hz (25.175/25 MHz pix_clk), 2x integer upscale of
+// 256x192 -> 512x384 centered in 640x480 with hsync/vsync/de/r/g/b outputs.
+
+module mayn_fb #(
+    parameter int XLEN = 32
+) (
+    input  logic            clk,
+    input  logic            rst_n,
+
+    // MAYN Tile Bus Interface (Tile 0x800)
+    input  logic            req,
+    input  logic            we,
+    input  logic [15:0]     offset,
+    input  logic [XLEN-1:0] wdata,
+    output logic [XLEN-1:0] rdata,
+    output logic            ready,
+
+    // Video Scanout Interface (640x480 @ 60Hz timing, pixel clock domain = pix_clk)
+    input  logic            pix_clk,
+    output logic            vid_hsync,
+    output logic            vid_vsync,
+    output logic            vid_de,
+    output logic [7:0]      vid_r,
+    output logic [7:0]      vid_g,
+    output logic [7:0]      vid_b
+);
+    localparam int FB_W_PX    = 256;
+    localparam int FB_H_PX    = 192;
+    localparam int FB_PIXELS  = FB_W_PX * FB_H_PX; // 49152 bytes = 48 KB BRAM
+
+    // Convert 24-bit 0x00RRGGBB <-> 8-bit RGB332
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [7:0] rgb24_to_332(input logic [23:0] c);
+        rgb24_to_332 = {c[23:21], c[15:13], c[7:6]};
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    function automatic logic [23:0] rgb332_to_24(input logic [7:0] p);
+        rgb332_to_24 = {
+            p[7:5], p[7:5], p[7:6],
+            p[4:2], p[4:2], p[4:3],
+            p[1:0], p[1:0], p[1:0], p[1:0]
+        };
+    endfunction
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire _unused_wdata = &{1'b0, wdata};
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // Dual-port VRAM (48 KB -> infers 24 DP16KD on ECP5 or 12 RAMB36E1 on Artix-7)
+    logic [7:0] vram [0:FB_PIXELS-1];
+
+    // Control registers
+    logic [31:0] frame_count;
+    logic [8:0]  reg_x, reg_y, reg_w, reg_h;
+    logic [23:0] reg_color, reg_bg;
+    logic [7:0]  reg_char;
+
+    // Hardware 2D Blitter FSM (CLEAR / FILL_RECT at 1 pixel/cycle)
+    typedef enum logic [1:0] { BLIT_IDLE = 2'd0, BLIT_CLEAR = 2'd1, BLIT_RECT = 2'd2 } blit_t;
+    blit_t       blit_st;
+    logic [15:0] blit_idx;
+    logic [8:0]  blit_dx, blit_dy;
+    logic [7:0]  blit_col;
+
+    wire is_vram  = (offset >= 16'h0100) && (offset < (16'h0100 + 16'(FB_PIXELS)));
+    wire [15:0] cpu_vram_addr = offset - 16'h0100;
+
+    // Port A VRAM mux (blitter or CPU)
+    logic        vram_a_we;
+    logic [15:0] vram_a_addr;
+    logic [7:0]  vram_a_wdata;
+    logic [7:0]  vram_a_q;
+    logic        vram_rd_valid;
+    logic [15:0] vram_rd_addr_q;
+
+    wire [8:0] rect_px = reg_x + blit_dx;
+    wire [8:0] rect_py = reg_y + blit_dy;
+    wire       rect_in = (rect_px < 9'(FB_W_PX)) && (rect_py < 9'(FB_H_PX));
+
+    always_comb begin
+        vram_a_we    = 1'b0;
+        vram_a_addr  = cpu_vram_addr;
+        vram_a_wdata = rgb24_to_332(wdata[23:0]);
+        if (blit_st == BLIT_CLEAR) begin
+            vram_a_we    = 1'b1;
+            vram_a_addr  = blit_idx;
+            vram_a_wdata = blit_col;
+        end else if (blit_st == BLIT_RECT) begin
+            vram_a_we    = rect_in;
+            vram_a_addr  = {rect_py[7:0], rect_px[7:0]};
+            vram_a_wdata = blit_col;
+        end else if (req && we && is_vram) begin
+            vram_a_we    = 1'b1;
+            vram_a_addr  = cpu_vram_addr;
+            vram_a_wdata = rgb24_to_332(wdata[23:0]);
+        end
+    end
+
+    // Synchronous Port A BRAM access
+    always_ff @(posedge clk) begin
+        if (vram_a_we) vram[vram_a_addr] <= vram_a_wdata;
+        vram_a_q <= vram[vram_a_addr];
+    end
+
+    // Register & Blitter state machine
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            frame_count   <= 32'd0;
+            reg_x         <= 9'd0;
+            reg_y         <= 9'd0;
+            reg_w         <= 9'd0;
+            reg_h         <= 9'd0;
+            reg_color     <= 24'd0;
+            reg_bg        <= 24'd0;
+            reg_char      <= 8'd0;
+            blit_st       <= BLIT_IDLE;
+            blit_idx      <= 16'd0;
+            blit_dx       <= 9'd0;
+            blit_dy       <= 9'd0;
+            blit_col      <= 8'd0;
+            vram_rd_valid <= 1'b0;
+            vram_rd_addr_q <= 16'd0;
+        end else begin
+            vram_rd_valid <= (blit_st == BLIT_IDLE) && req && !we && is_vram;
+            vram_rd_addr_q <= cpu_vram_addr;
+
+            if (blit_st == BLIT_CLEAR) begin
+                if (blit_idx == 16'(FB_PIXELS - 1)) blit_st <= BLIT_IDLE;
+                else blit_idx <= blit_idx + 16'd1;
+            end else if (blit_st == BLIT_RECT) begin
+                if (blit_dx + 9'd1 >= reg_w) begin
+                    blit_dx <= 9'd0;
+                    if (blit_dy + 9'd1 >= reg_h) blit_st <= BLIT_IDLE;
+                    else blit_dy <= blit_dy + 9'd1;
+                end else begin
+                    blit_dx <= blit_dx + 9'd1;
+                end
+            end else if (req && we && !is_vram) begin
+                case (offset[3:0])
+                    4'h2: begin
+                        if (wdata[2:0] == 3'd1) begin
+                            frame_count <= frame_count + 32'd1;
+                        end else if (wdata[2:0] == 3'd2) begin
+                            blit_st  <= BLIT_CLEAR;
+                            blit_idx <= 16'd0;
+                            blit_col <= rgb24_to_332(reg_color);
+                        end else if (wdata[2:0] == 3'd3 && reg_w != 9'd0 && reg_h != 9'd0) begin
+                            blit_st  <= BLIT_RECT;
+                            blit_dx  <= 9'd0;
+                            blit_dy  <= 9'd0;
+                            blit_col <= rgb24_to_332(reg_color);
+                        end else if (wdata[2:0] == 3'd4) begin
+                            reg_x <= reg_x + 9'd8;
+                        end
+                    end
+                    4'h4: reg_x     <= wdata[8:0];
+                    4'h5: reg_y     <= wdata[8:0];
+                    4'h6: reg_w     <= wdata[8:0];
+                    4'h7: reg_h     <= wdata[8:0];
+                    4'h8: reg_color <= wdata[23:0];
+                    4'h9: reg_bg    <= wdata[23:0];
+                    4'hA: reg_char  <= wdata[7:0];
+                    default: ;
+                endcase
+            end
+        end
+    end
+
+    // Bus read/ready response
+    always_comb begin
+        ready = (blit_st == BLIT_IDLE);
+        rdata = '0;
+        if (is_vram) begin
+            ready = (blit_st == BLIT_IDLE) && (we || (vram_rd_valid && vram_rd_addr_q == cpu_vram_addr));
+            rdata = {{(XLEN-24){1'b0}}, rgb332_to_24(vram_a_q)};
+        end else begin
+            case (offset[3:0])
+                4'h0: rdata = XLEN'(FB_W_PX);
+                4'h1: rdata = XLEN'(FB_H_PX);
+                4'h3: rdata = {{(XLEN-32){1'b0}}, frame_count};
+                4'h4: rdata = {{(XLEN-9){1'b0}},  reg_x};
+                4'h5: rdata = {{(XLEN-9){1'b0}},  reg_y};
+                4'h6: rdata = {{(XLEN-9){1'b0}},  reg_w};
+                4'h7: rdata = {{(XLEN-9){1'b0}},  reg_h};
+                4'h8: rdata = {{(XLEN-24){1'b0}}, reg_color};
+                4'h9: rdata = {{(XLEN-24){1'b0}}, reg_bg};
+                4'hA: rdata = {{(XLEN-8){1'b0}},  reg_char};
+                default: rdata = '0;
+            endcase
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Port B: 640x480 @ 60 Hz VGA / DVI Timing & 2x Centered Integer Scaler
+    // Active window: x in [64..575] (512px = 2x256), y in [48..431] (384px = 2x192)
+    // ------------------------------------------------------------------------
+    logic [9:0] hcnt, vcnt;
+    logic [7:0] vram_b_q;
+    logic       in_fb_q;
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [9:0] fb_x_off = hcnt - 10'd64;
+    wire [9:0] fb_y_off = vcnt - 10'd48;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire       in_fb    = (hcnt >= 10'd64) && (hcnt < 10'd576) &&
+                          (vcnt >= 10'd48) && (vcnt < 10'd432);
+    wire [15:0] scan_addr = {fb_y_off[8:1], fb_x_off[8:1]};
+
+    always_ff @(posedge pix_clk or negedge rst_n) begin
+        if (!rst_n) begin
+            hcnt      <= 10'd0;
+            vcnt      <= 10'd0;
+            vid_hsync <= 1'b1;
+            vid_vsync <= 1'b1;
+            vid_de    <= 1'b0;
+            in_fb_q   <= 1'b0;
+        end else begin
+            if (hcnt == 10'd799) begin
+                hcnt <= 10'd0;
+                if (vcnt == 10'd524) vcnt <= 10'd0;
+                else                 vcnt <= vcnt + 10'd1;
+            end else begin
+                hcnt <= hcnt + 10'd1;
+            end
+            vid_hsync <= !((hcnt >= 10'd656) && (hcnt < 10'd752));
+            vid_vsync <= !((vcnt >= 10'd490) && (vcnt < 10'd492));
+            vid_de    <= (hcnt < 10'd640) && (vcnt < 10'd480);
+            in_fb_q   <= in_fb;
+        end
+    end
+
+    always_ff @(posedge pix_clk) begin
+        vram_b_q <= vram[scan_addr];
+    end
+
+    wire [23:0] scan_rgb = in_fb_q ? rgb332_to_24(vram_b_q) : 24'h000000;
+    assign vid_r = vid_de ? scan_rgb[23:16] : 8'd0;
+    assign vid_g = vid_de ? scan_rgb[15:8]  : 8'd0;
+    assign vid_b = vid_de ? scan_rgb[7:0]   : 8'd0;
+endmodule

@@ -3,6 +3,11 @@
 //   - Single-word immediate/register moves: 1 cycle throughput (zero fetch bubble!)
 //   - Single-word indirect moves: 2 cycles
 //   - Automatic pipeline flush on branches (dst == 0) or double-word fetches (SWI == 0)
+//
+// Area-optimized microarchitecture:
+//   - 2 regfile read ports (shared between srs_q and lit_q register-source fast-path)
+//   - 1 shared PC incrementer across S_FETCH0, S_FETCH1, and S_WRITEBACK overlap
+//   - Reuses src_q to hold loaded data (no separate src_data_q register)
 
 module mayn_core #(
     parameter int XLEN = 32
@@ -55,67 +60,85 @@ module mayn_core #(
         for (int i = 0; i < 7; i++) dbg_regs[i] = regs[i];
     end
 
-    // Latched instruction fields in EX/WB
+    // Latched instruction fields in EX/WB (src_q also holds loaded data after S_READ_SRC)
     logic            lit_q;
     logic [2:0]      drs_q, srs_q;
     logic [XLEN-1:0] dst_q, src_q;
     logic [XLEN-1:0] ip_next_q;
-    logic [XLEN-1:0] src_data_q;
 
     // Combinational decode helper for incoming instruction word (imem_rdata)
-    logic            dec_swi, dec_lit;
+    logic            dec_swi, dec_lit, dec_reg_src1;
     logic [2:0]      dec_drs, dec_srs;
     logic [XLEN-1:0] dec_dst1, dec_src1, dec_dst0;
 
     generate
         if (XLEN == 64) begin : gen_dec64
-            assign dec_swi  = imem_rdata[63];
-            assign dec_drs  = imem_rdata[62:60];
-            assign dec_srs  = imem_rdata[59:57];
-            assign dec_lit  = imem_rdata[56];
-            assign dec_dst1 = {{40{imem_rdata[55]}}, imem_rdata[55:32]};
-            assign dec_src1 = {{32{imem_rdata[31]}}, imem_rdata[31:0]};
-            assign dec_dst0 = {{8{imem_rdata[55]}},  imem_rdata[55:0]};
+            assign dec_swi      = imem_rdata[63];
+            assign dec_drs      = imem_rdata[62:60];
+            assign dec_srs      = imem_rdata[59:57];
+            assign dec_lit      = imem_rdata[56];
+            assign dec_dst1     = {{40{imem_rdata[55]}}, imem_rdata[55:32]};
+            assign dec_src1     = {{32{imem_rdata[31]}}, imem_rdata[31:0]};
+            assign dec_dst0     = {{8{imem_rdata[55]}},  imem_rdata[55:0]};
+            assign dec_reg_src1 = (dec_srs == 3'd0) && (imem_rdata[31:3] == 29'd0);
         end else begin : gen_dec32
-            assign dec_swi  = imem_rdata[31];
-            assign dec_drs  = imem_rdata[30:28];
-            assign dec_srs  = imem_rdata[27:25];
-            assign dec_lit  = imem_rdata[24];
-            assign dec_dst1 = {{20{imem_rdata[23]}}, imem_rdata[23:12]};
-            assign dec_src1 = {{20{imem_rdata[11]}}, imem_rdata[11:0]};
-            assign dec_dst0 = {{8{imem_rdata[23]}},  imem_rdata[23:0]};
+            assign dec_swi      = imem_rdata[31];
+            assign dec_drs      = imem_rdata[30:28];
+            assign dec_srs      = imem_rdata[27:25];
+            assign dec_lit      = imem_rdata[24];
+            assign dec_dst1     = {{20{imem_rdata[23]}}, imem_rdata[23:12]};
+            assign dec_src1     = {{20{imem_rdata[11]}}, imem_rdata[11:0]};
+            assign dec_dst0     = {{8{imem_rdata[23]}},  imem_rdata[23:0]};
+            assign dec_reg_src1 = (dec_srs == 3'd0) && (imem_rdata[11:3] == 9'd0);
         end
     endgenerate
 
-    // Register-source fast-path: skip S_READ_SRC when lit=1 reads a core register (< 8)
-    wire dec_reg_src1 = (dec_srs == 3'd0) && (dec_src1 < XLEN'(8));
-    wire dec_reg_src0 = (srs_q == 3'd0) && (imem_rdata < XLEN'(8));
+    wire dec_reg_src0 = (srs_q == 3'd0) && (imem_rdata[XLEN-1:3] == '0);
 
-    // Combinational effective address & value computation
-    logic [XLEN-1:0] srs_val, drs_val, src_eff, dst_eff, write_val;
+    // Shared 2-port register file read:
+    //   Port A: reads ~srs_q for address calc, OR src_q[2:0] when lit_q==1 in S_WRITEBACK
+    //           (in S_WRITEBACK with lit_q==1, srs_q is guaranteed 0!)
+    //   Port B: reads ~drs_q for dst_eff
+    wire             wb_reg_lit = (state == S_WRITEBACK) && lit_q;
+    wire [2:0]       rd_idx_a   = wb_reg_lit ? src_q[2:0] : ~srs_q;
+    logic [XLEN-1:0] rd_val_a, drs_val;
 
     always_comb begin
-        srs_val = (srs_q == 3'd0) ? '0 : regs[~srs_q];
+        case (rd_idx_a)
+            3'd0: rd_val_a = regs[0];
+            3'd1: rd_val_a = regs[1];
+            3'd2: rd_val_a = regs[2];
+            3'd3: rd_val_a = regs[3];
+            3'd4: rd_val_a = regs[4];
+            3'd5: rd_val_a = regs[5];
+            3'd6: rd_val_a = regs[6];
+            default: rd_val_a = sw_val; // 3'd7 -> SW
+        endcase
         drs_val = (drs_q == 3'd0) ? '0 : regs[~drs_q];
-        src_eff = src_q + srs_val;
-        dst_eff = dst_q + drs_val;
-
-        if (lit_q) begin
-            if (src_eff < XLEN'(7))
-                write_val = regs[src_eff[2:0]];
-            else if (src_eff == XLEN'(7))
-                write_val = sw_val;
-            else
-                write_val = src_data_q;
-        end else begin
-            write_val = src_eff;
-        end
     end
 
-    // Pipeline overlap: request next instruction at ip_next_q during S_WRITEBACK
-    // (independent of dmem_ready to avoid combinational valid->ready loops!)
-    wire wb_completing  = (state == S_WRITEBACK) && ((dst_eff < XLEN'(8)) || dmem_ready);
-    wire wb_can_overlap = (state == S_WRITEBACK) && !irq_req && !reti_req && (dst_eff != '0) && (dst_eff != ip_next_q) && (ip_next_q != '0);
+    wire [XLEN-1:0] srs_val   = (srs_q == 3'd0) ? '0 : rd_val_a;
+    wire [XLEN-1:0] src_eff   = src_q + srs_val;
+    wire [XLEN-1:0] dst_eff   = dst_q + drs_val;
+    wire [XLEN-1:0] write_val = lit_q ? rd_val_a : src_eff;
+
+    // Lightweight upper-bit range checks (replaces full-width magnitude comparators)
+    wire src_lt8 = (src_eff[XLEN-1:3] == '0);
+    wire dst_lt8 = (dst_eff[XLEN-1:3] == '0);
+    wire dst_is0 = dst_lt8 && (dst_eff[2:0] == 3'd0);
+    wire dst_lt7 = dst_lt8 && (dst_eff[2:0] != 3'd7);
+
+    // Single shared +1 PC incrementer across S_FETCH0, S_FETCH1, and S_WRITEBACK overlap
+    wire [XLEN-1:0] pc_base = (state == S_FETCH0) ? regs[0] : ip_next_q;
+    wire [XLEN-1:0] pc_next = pc_base + XLEN'(1);
+
+    // Pipeline overlap & unified instruction-latch condition
+    wire wb_completing  = (state == S_WRITEBACK) && (dst_lt8 || dmem_ready);
+    wire wb_can_overlap = (state == S_WRITEBACK) && !irq_req && !reti_req && !dst_is0 &&
+                          (dst_eff[15:0] != ip_next_q[15:0]) && (ip_next_q != '0);
+
+    wire latch_insn = ((state == S_FETCH0) && (regs[0] != '0) && !irq_req && imem_ready) ||
+                      (wb_completing && wb_can_overlap && imem_ready);
 
     // Hardware interrupt acknowledgement at clean S_FETCH0 boundary
     assign irq_ack      = (state == S_FETCH0) && (regs[0] != '0) && irq_req;
@@ -138,7 +161,7 @@ module mayn_core #(
             end
             S_FETCH1: begin
                 imem_valid = 1'b1;
-                imem_addr  = regs[0] + XLEN'(1);
+                imem_addr  = ip_next_q; // regs[0] + 1 latched on DWI entry (no adder on imem_addr!)
             end
             S_WRITEBACK: begin
                 // Drive imem directly from ip_next_q (off the dst_eff adder critical path!)
@@ -158,23 +181,15 @@ module mayn_core #(
         dmem_addr  = '0;
         dmem_wdata = write_val;
 
-        case (state)
-            S_READ_SRC: begin
-                if (src_eff >= XLEN'(8)) begin
-                    dmem_valid = 1'b1;
-                    dmem_addr  = src_eff;
-                end
-            end
-            S_WRITEBACK: begin
-                if (dst_eff >= XLEN'(8)) begin
-                    dmem_valid = 1'b1;
-                    dmem_we    = 1'b1;
-                    dmem_addr  = dst_eff;
-                    dmem_wdata = write_val;
-                end
-            end
-            default: ;
-        endcase
+        if (state == S_READ_SRC && !src_lt8) begin
+            dmem_valid = 1'b1;
+            dmem_addr  = src_eff;
+        end else if (state == S_WRITEBACK && !dst_lt8) begin
+            dmem_valid = 1'b1;
+            dmem_we    = 1'b1;
+            dmem_addr  = dst_eff;
+            dmem_wdata = write_val;
+        end
     end
 
     assign halted = (state == S_HALT);
@@ -182,16 +197,30 @@ module mayn_core #(
     // Pipelined FSM
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            state      <= S_BOOT;
-            lit_q      <= 1'b0;
-            drs_q      <= 3'd0;
-            srs_q      <= 3'd0;
-            dst_q      <= '0;
-            src_q      <= '0;
-            ip_next_q  <= '0;
-            src_data_q <= '0;
+            state     <= S_BOOT;
+            lit_q     <= 1'b0;
+            drs_q     <= 3'd0;
+            srs_q     <= 3'd0;
+            dst_q     <= '0;
+            src_q     <= '0;
+            ip_next_q <= '0;
             for (int i = 0; i < 7; i++) regs[i] <= '0;
         end else begin
+            // Unified instruction decode & latch (shared by S_FETCH0 and S_WRITEBACK overlap)
+            if (latch_insn) begin
+                drs_q     <= dec_drs;
+                srs_q     <= dec_srs;
+                lit_q     <= dec_lit;
+                dst_q     <= dec_swi ? dec_dst1 : dec_dst0;
+                ip_next_q <= pc_next;
+                if (dec_swi) begin
+                    src_q <= dec_src1;
+                    state <= (dec_lit && !dec_reg_src1) ? S_READ_SRC : S_WRITEBACK;
+                end else begin
+                    state <= S_FETCH1;
+                end
+            end
+
             case (state)
                 S_BOOT: begin
                     if (imem_ready) begin
@@ -201,71 +230,44 @@ module mayn_core #(
                 end
 
                 S_FETCH0: begin
-                    if (regs[0] == '0) begin
-                        state <= S_HALT;
-                    end else if (irq_req) begin
-                        regs[0] <= irq_vec;
-                        state   <= S_FETCH0;
-                    end else if (imem_ready) begin
-                        drs_q <= dec_drs;
-                        srs_q <= dec_srs;
-                        lit_q <= dec_lit;
-                        if (dec_swi) begin
-                            dst_q     <= dec_dst1;
-                            src_q     <= dec_src1;
-                            ip_next_q <= regs[0] + XLEN'(1);
-                            state     <= (dec_lit && !dec_reg_src1) ? S_READ_SRC : S_WRITEBACK;
-                        end else begin
-                            dst_q     <= dec_dst0;
-                            ip_next_q <= regs[0] + XLEN'(2);
-                            state     <= S_FETCH1;
-                        end
-                    end
+                    if (regs[0] == '0)   state   <= S_HALT;
+                    else if (irq_req)    regs[0] <= irq_vec;
                 end
 
                 S_FETCH1: begin
                     if (imem_ready) begin
-                        src_q <= imem_rdata;
-                        state <= (lit_q && !dec_reg_src0) ? S_READ_SRC : S_WRITEBACK;
+                        src_q     <= imem_rdata;
+                        ip_next_q <= pc_next; // ip_next_q + 1 -> regs[0] + 2
+                        state     <= (lit_q && !dec_reg_src0) ? S_READ_SRC : S_WRITEBACK;
                     end
                 end
 
                 S_READ_SRC: begin
-                    if (src_eff < XLEN'(8)) begin
+                    if (src_lt8) begin
+                        // Resolved to core register (< 8): read it in S_WRITEBACK via shared port A
+                        src_q <= src_eff;
+                        srs_q <= 3'd0;
+                        lit_q <= 1'b1;
                         state <= S_WRITEBACK;
                     end else if (dmem_ready) begin
-                        src_data_q <= dmem_rdata;
-                        state      <= S_WRITEBACK;
+                        // Loaded memory word: store directly in src_q and clear lit_q/srs_q
+                        src_q <= dmem_rdata;
+                        srs_q <= 3'd0;
+                        lit_q <= 1'b0;
+                        state <= S_WRITEBACK;
                     end
                 end
 
                 S_WRITEBACK: begin
                     if (wb_completing) begin
-                        // Commit current instruction
                         regs[0] <= reti_req ? reti_pc : ip_next_q;
-                        if (dst_eff == '0) begin
+                        if (dst_is0) begin
                             regs[1] <= ip_next_q;
                             regs[0] <= write_val;
-                        end else if (dst_eff < XLEN'(7)) begin
+                        end else if (dst_lt7) begin
                             regs[dst_eff[2:0]] <= write_val;
                         end
-
-                        // Pipelined IF overlap: latch next instruction immediately if ready!
-                        if (wb_can_overlap && imem_ready) begin
-                            drs_q <= dec_drs;
-                            srs_q <= dec_srs;
-                            lit_q <= dec_lit;
-                            if (dec_swi) begin
-                                dst_q     <= dec_dst1;
-                                src_q     <= dec_src1;
-                                ip_next_q <= ip_next_q + XLEN'(1);
-                                state     <= (dec_lit && !dec_reg_src1) ? S_READ_SRC : S_WRITEBACK;
-                            end else begin
-                                dst_q     <= dec_dst0;
-                                ip_next_q <= ip_next_q + XLEN'(2);
-                                state     <= S_FETCH1;
-                            end
-                        end else begin
+                        if (!(wb_can_overlap && imem_ready)) begin
                             state <= S_FETCH0;
                         end
                     end

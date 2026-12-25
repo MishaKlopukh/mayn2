@@ -1752,6 +1752,12 @@ static void gen_call(const expr_t *e, const char *dst) {
         emit("    1 ~> MUX_CTRL");
         return;
     }
+    if (strcmp(name, "call_addr") == 0) {
+        gen_expr(e->args[0], "RA");
+        emit("    #RA ~> IP");
+        if (strcmp(dst, "RA") != 0 && strcmp(dst, "DROP") != 0) emit("    #RA ~> %s", dst);
+        return;
+    }
 
     for (int i = 0; i < e->nargs; i++) {
         char s[64];

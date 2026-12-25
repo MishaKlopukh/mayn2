@@ -12,9 +12,9 @@ endif
 EMU_SRCS = emu/mayn_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c
 SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_blk.c emu/mod_dma.c emu/mod_div.c emu/mod_fpu.c emu/mod_input.c emu/mod_fb.c
 
-BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc
+BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg
 
-.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos
+.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos config
 
 all: $(BINS)
 
@@ -41,6 +41,12 @@ $(BUILD)/mayn_as: tools/mayn_as.c | $(BUILD)
 
 $(BUILD)/mayn_cc: tools/mayn_cc.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
+
+$(BUILD)/mayn_cfg: tools/mayn_cfg.c | $(BUILD)
+	$(CC) $(CFLAGS) $< -o $@
+
+config: $(BUILD)/mayn_cfg
+	$(BUILD)/mayn_cfg -i
 
 test: all
 	@echo "--- 01_hello (64b & 32b) ---"
@@ -136,7 +142,7 @@ test-rtl: all forth rtl
 	@echo "--- RTL Sim: MAYN-Forth on Silicon! ---"
 	@printf ': SQUARE DUP * ;\n6 SQUARE . CR\n-42 . CR\nBYE\n' | cat $(FORTH32_SRCS) - | $(BUILD)/mayn32_rtl $(BUILD)/forth32.bin
 
-MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv
+MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv
 
 rtl-mp: | $(BUILD)
 	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 --Mdir $(BUILD)/verilator_mp32 \
@@ -212,13 +218,16 @@ cos: all
 	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos.masm
 
 test-cos: cos rtl-mp
-	@echo "--- MAYN-C-OS (64b, 4-core C Emulator + GUI Dashboard) ---"
-	@printf 'info\nwrite notes.txt C-OS on MAYN!\nls\ncat notes.txt\nrun\nps\nsmp mul 6 7\nsmp add 100 23\ndma\ncalc 1000 / 23\ngui\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 --fb-out $(BUILD)/cos_dash64.ppm -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
-	@echo "--- MAYN-C-OS (32b, 4-core C Emulator) ---"
-	@printf 'info\nwrite notes.txt C-OS on MAYN!\nls\ncat notes.txt\nrun\nps\nsmp mul 6 7\ndma\ncalc 1000 / 23\ngui\nhalt\n' | $(BUILD)/mayn32_soc_emu -n 4 -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
-	@echo "--- MAYN-C-OS on 4-Core Sync-BRAM Verilator RTL (32b & 64b) ---"
-	@printf 'info\nwrite rtl.txt Running on silicon!\nls\ncat rtl.txt\nrun\nsmp mul 6 7\ndma\nhalt\n' | $(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
-	@printf 'info\nwrite rtl.txt Running on silicon!\nls\ncat rtl.txt\nrun\nsmp mul 6 7\ndma\nhalt\n' | $(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@rm -f $(BUILD)/cos_disk64.img $(BUILD)/cos_disk32.img
+	@echo "--- MAYN-C-OS v0.2 (64b, 4-core + On-Chip C JIT + Disk + GUI) ---"
+	@printf 'info\nmem\ncc sum.c\nwrite fact.c int main() { int f = 1; int n = 6; while (n > 1) { f = f * n; n = n - 1; } return f; }\ncc fact.c\ndisksave\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\ngui\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 -B $(BUILD)/cos_disk64.img --fb-out $(BUILD)/cos_dash64.ppm -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@echo "--- MAYN-C-OS v0.2 Reboot Persistence (64b) ---"
+	@printf 'diskload\nls\ncc fact.c\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 -B $(BUILD)/cos_disk64.img -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@echo "--- MAYN-C-OS v0.2 (32b, 4-core + On-Chip C JIT) ---"
+	@printf 'info\nmem\ncc sum.c\nwrite fact.c int main() { int f = 1; int n = 6; while (n > 1) { f = f * n; n = n - 1; } return f; }\ncc fact.c\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn32_soc_emu -n 4 -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@echo "--- MAYN-C-OS v0.2 + On-Chip C JIT on 4-Core Verilator RTL (32b & 64b) ---"
+	@printf 'info\nmem\ncc sum.c\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@printf 'info\nmem\ncc sum.c\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 
 run-cos: cos
 	$(BUILD)/mayn_soc_emu -n 4 -G -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin

@@ -990,8 +990,7 @@ static const char *find_jump_thread_target(const char *label_name) {
         int64_t dv = 0;
         if (jmp->lit == 0 && jmp->drs == 0 && jmp->srs == 0 &&
             try_eval_const(jmp->dst_expr, jmp, &dv) && dv == 0 &&
-            jmp->src_expr[0] != '.' &&
-            (isalpha((unsigned char)jmp->src_expr[0]) || jmp->src_expr[0] == '_')) {
+            jmp->src_expr[0] == '_' && jmp->src_expr[1] == 'L') {
             if (strcmp(jmp->src_expr, label_name) != 0) return jmp->src_expr;
         }
         return NULL;

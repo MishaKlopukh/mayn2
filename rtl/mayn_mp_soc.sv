@@ -7,11 +7,18 @@
 //   - Local UART on Core 0 (0x30..0x3F) + Shared UART (tile 0x300)
 
 module mayn_mp_soc #(
-    parameter int XLEN        = 32,
-    parameter int N_CORES     = 4,
-    parameter int N_MBOX      = 4,
-    parameter int LOCAL_WORDS = 65536,
-    parameter int SHRAM_WORDS = 65535
+    parameter int XLEN           = 32,
+    parameter int N_CORES        = 4,
+    parameter int N_MBOX         = 4,
+    parameter int LOCAL_WORDS    = 65536,
+    parameter int SHRAM_WORDS    = 65535,
+    parameter bit HAS_DMA        = 1'b1,
+    parameter int N_DIV          = 1,
+    parameter int N_FPU          = 1,
+    parameter int N_XALU         = 0,
+    parameter bit HAS_LOCAL_MUL  = 1'b1,
+    parameter bit PIPE_LOCAL_MUL = 1'b0,
+    parameter bit FPU_HALF_CLK   = 1'b0
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -60,13 +67,23 @@ module mayn_mp_soc #(
     logic [XLEN-1:0]    rem_wdata   [0:N_CORES-1];
 
     // Per-tile parallel crossbar grant signals (eliminates single-bus contention!)
-    localparam int CIDW = $clog2(N_CORES);
+    localparam int CIDW    = (N_CORES <= 1) ? 1 : $clog2(N_CORES);
+    localparam int N_MB_A  = (N_MBOX > 0) ? N_MBOX : 1;
+    localparam int N_DIV_A = (N_DIV  > 0) ? N_DIV  : 1;
+    localparam int N_FPU_A = (N_FPU  > 0) ? N_FPU  : 1;
+    localparam int N_XA_A  = (N_XALU > 0) ? N_XALU : 1;
     logic [CIDW-1:0] rr_ptr;
 
-    logic            sram_gnt_v, dma_gnt_v, div_gnt_v, fpu_gnt_v, shuart_gnt_v;
-    logic [CIDW-1:0] sram_gnt_id, dma_gnt_id, div_gnt_id, fpu_gnt_id, shuart_gnt_id;
-    logic [N_MBOX-1:0] mb_gnt_v;
-    logic [CIDW-1:0]   mb_gnt_id [0:N_MBOX-1];
+    logic               sram_gnt_v, dma_gnt_v, shuart_gnt_v;
+    logic [CIDW-1:0]    sram_gnt_id, dma_gnt_id, shuart_gnt_id;
+    logic [N_MB_A-1:0]  mb_gnt_v;
+    logic [CIDW-1:0]    mb_gnt_id   [0:N_MB_A-1];
+    logic [N_DIV_A-1:0] div_gnt_v;
+    logic [CIDW-1:0]    div_gnt_id  [0:N_DIV_A-1];
+    logic [N_FPU_A-1:0] fpu_gnt_v;
+    logic [CIDW-1:0]    fpu_gnt_id  [0:N_FPU_A-1];
+    logic [N_XA_A-1:0]  xalu_gnt_v;
+    logic [CIDW-1:0]    xalu_gnt_id [0:N_XA_A-1];
 
     logic [XLEN-1:0] rem_rdata_c [0:N_CORES-1];
     logic            rem_ready_c [0:N_CORES-1];
@@ -147,13 +164,19 @@ module mayn_mp_soc #(
                 .win_valid (win_valid[c])
             );
 
-            mayn_alu #(.XLEN(XLEN)) u_alu (
+            logic alu_ready;
+            mayn_alu #(
+                .XLEN     (XLEN),
+                .HAS_MUL  (HAS_LOCAL_MUL),
+                .PIPE_MUL (PIPE_LOCAL_MUL)
+            ) u_alu (
                 .clk    (clk),
                 .rst_n  (rst_n),
                 .we     (alu_sel && dmem_we[c]),
                 .offset (dmem_addr[c][3:0]),
                 .wdata  (dmem_wdata[c]),
-                .rdata  (alu_rdata)
+                .rdata  (alu_rdata),
+                .ready  (alu_ready)
             );
 
             // Local Timer + Periodic INTC
@@ -283,6 +306,7 @@ module mayn_mp_soc #(
                         dmem_rdata[c] = mux_rdata;
                     end else if (alu_sel) begin
                         dmem_rdata[c] = alu_rdata;
+                        dmem_ready[c] = alu_ready;
                     end else if (tmr_sel) begin
                         if (dmem_addr[c][3:0] == 4'h0) dmem_rdata[c] = tmr_cycles;
                         else if (dmem_addr[c][3:0] == 4'h2) begin
@@ -318,32 +342,51 @@ module mayn_mp_soc #(
     // ------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) rr_ptr <= '0;
+        else if (int'(rr_ptr) + 1 >= N_CORES) rr_ptr <= '0;
         else        rr_ptr <= rr_ptr + 1'b1;
     end
 
     // Per-tile round-robin arbitration helper
     always_comb begin
+        int idx_i;
+        logic [CIDW-1:0] idx;
         sram_gnt_v   = 1'b0; sram_gnt_id   = '0;
         dma_gnt_v    = 1'b0; dma_gnt_id    = '0;
-        div_gnt_v    = 1'b0; div_gnt_id    = '0;
-        fpu_gnt_v    = 1'b0; fpu_gnt_id    = '0;
         shuart_gnt_v = 1'b0; shuart_gnt_id = '0;
-        for (int m0 = 0; m0 < N_MBOX; m0++) begin
-            mb_gnt_v[m0]  = 1'b0;
-            mb_gnt_id[m0] = '0;
-        end
+        for (int m0 = 0; m0 < N_MB_A; m0++)  begin mb_gnt_v[m0]   = 1'b0; mb_gnt_id[m0]   = '0; end
+        for (int d0 = 0; d0 < N_DIV_A; d0++) begin div_gnt_v[d0]  = 1'b0; div_gnt_id[d0]  = '0; end
+        for (int f0 = 0; f0 < N_FPU_A; f0++) begin fpu_gnt_v[f0]  = 1'b0; fpu_gnt_id[f0]  = '0; end
+        for (int a0 = 0; a0 < N_XA_A; a0++)  begin xalu_gnt_v[a0] = 1'b0; xalu_gnt_id[a0] = '0; end
         for (int i = 0; i < N_CORES; i++) begin
-            automatic logic [CIDW-1:0] idx = rr_ptr + CIDW'(i);
+            idx_i = int'(rr_ptr) + i;
+            if (idx_i >= N_CORES) idx_i = idx_i - N_CORES;
+            idx = CIDW'(idx_i);
             if (rem_req[idx]) begin
                 if (!sram_gnt_v   && rem_tile[idx] == 12'h100) begin sram_gnt_v   = 1'b1; sram_gnt_id   = idx; end
                 if (!shuart_gnt_v && rem_tile[idx] == 12'h300) begin shuart_gnt_v = 1'b1; shuart_gnt_id = idx; end
                 if (!dma_gnt_v    && rem_tile[idx] == 12'h500) begin dma_gnt_v    = 1'b1; dma_gnt_id    = idx; end
-                if (!div_gnt_v    && rem_tile[idx] == 12'h600) begin div_gnt_v    = 1'b1; div_gnt_id    = idx; end
-                if (!fpu_gnt_v    && rem_tile[idx] == 12'h700) begin fpu_gnt_v    = 1'b1; fpu_gnt_id    = idx; end
                 for (int m1 = 0; m1 < N_MBOX; m1++) begin
                     if (!mb_gnt_v[m1] && rem_tile[idx] == 12'(12'h200 + m1)) begin
                         mb_gnt_v[m1]  = 1'b1;
                         mb_gnt_id[m1] = idx;
+                    end
+                end
+                for (int d1 = 0; d1 < N_DIV; d1++) begin
+                    if (!div_gnt_v[d1] && rem_tile[idx] == 12'(12'h600 + d1)) begin
+                        div_gnt_v[d1]  = 1'b1;
+                        div_gnt_id[d1] = idx;
+                    end
+                end
+                for (int f1 = 0; f1 < N_FPU; f1++) begin
+                    if (!fpu_gnt_v[f1] && rem_tile[idx] == 12'(12'h700 + f1)) begin
+                        fpu_gnt_v[f1]  = 1'b1;
+                        fpu_gnt_id[f1] = idx;
+                    end
+                end
+                for (int a1 = 0; a1 < N_XALU; a1++) begin
+                    if (!xalu_gnt_v[a1] && rem_tile[idx] == 12'(12'hA00 + a1)) begin
+                        xalu_gnt_v[a1]  = 1'b1;
+                        xalu_gnt_id[a1] = idx;
                     end
                 end
             end
@@ -363,23 +406,34 @@ module mayn_mp_soc #(
     logic [XLEN-1:0] sram_rdata;
     logic            sram_ready;
 
-    mayn_dma #(.XLEN(XLEN)) u_dma (
-        .clk         (clk),
-        .rst_n       (rst_n),
-        .reg_req     (dma_gnt_v),
-        .reg_we      (rem_we[dma_gnt_id]),
-        .reg_offset  (rem_offset[dma_gnt_id][2:0]),
-        .reg_wdata   (rem_wdata[dma_gnt_id]),
-        .reg_rdata   (dma_reg_rdata),
-        .reg_ready   (dma_reg_ready),
-        .sram_req    (dma_sram_req),
-        .sram_we     (dma_sram_we),
-        .sram_offset (dma_sram_offset),
-        .sram_wdata  (dma_sram_wdata),
-        .sram_rdata  (sram_rdata),
-        .sram_ready  (sram_ready),
-        .sram_grant  (dma_sram_gnt)
-    );
+    generate
+        if (HAS_DMA) begin : gen_dma
+            mayn_dma #(.XLEN(XLEN)) u_dma (
+                .clk         (clk),
+                .rst_n       (rst_n),
+                .reg_req     (dma_gnt_v),
+                .reg_we      (rem_we[dma_gnt_id]),
+                .reg_offset  (rem_offset[dma_gnt_id][2:0]),
+                .reg_wdata   (rem_wdata[dma_gnt_id]),
+                .reg_rdata   (dma_reg_rdata),
+                .reg_ready   (dma_reg_ready),
+                .sram_req    (dma_sram_req),
+                .sram_we     (dma_sram_we),
+                .sram_offset (dma_sram_offset),
+                .sram_wdata  (dma_sram_wdata),
+                .sram_rdata  (sram_rdata),
+                .sram_ready  (sram_ready),
+                .sram_grant  (dma_sram_gnt)
+            );
+        end else begin : gen_no_dma
+            assign dma_reg_rdata   = '0;
+            assign dma_reg_ready   = 1'b1;
+            assign dma_sram_req    = 1'b0;
+            assign dma_sram_we     = 1'b0;
+            assign dma_sram_offset = '0;
+            assign dma_sram_wdata  = '0;
+        end
+    endgenerate
 
     mayn_sram #(.XLEN(XLEN), .WORDS(SHRAM_WORDS)) u_shram (
         .clk    (clk),
@@ -393,11 +447,15 @@ module mayn_mp_soc #(
     );
 
     // Mailboxes (Tiles 0x200 .. 0x200 + N_MBOX - 1)
-    logic [XLEN-1:0] mb_rdata [0:N_MBOX-1];
-    logic [N_MBOX-1:0] mb_ready;
+    logic [XLEN-1:0]  mb_rdata [0:N_MB_A-1];
+    logic [N_MB_A-1:0] mb_ready;
 
     genvar m;
     generate
+        if (N_MBOX == 0) begin : gen_no_mb
+            assign mb_rdata[0] = '0;
+            assign mb_ready[0] = 1'b1;
+        end
         for (m = 0; m < N_MBOX; m++) begin : gen_mb
             mayn_mbox #(.XLEN(XLEN), .DEPTH(64)) u_mb (
                 .clk    (clk),
@@ -412,31 +470,104 @@ module mayn_mp_soc #(
         end
     endgenerate
 
-    // Hardware Divider (Tile 0x600) & IEEE-754 FPU (Tile 0x700)
-    logic [XLEN-1:0] div_rdata, fpu_rdata;
-    logic            div_ready, fpu_ready;
+    // Hardware Dividers (Tiles 0x600..), IEEE-754 FPUs (Tiles 0x700..), Extra Shared ALUs (Tiles 0xA00..)
+    logic [XLEN-1:0]   div_rdata  [0:N_DIV_A-1];
+    logic [N_DIV_A-1:0] div_ready;
+    logic [XLEN-1:0]   fpu_rdata  [0:N_FPU_A-1];
+    logic [N_FPU_A-1:0] fpu_ready;
+    logic [XLEN-1:0]   xalu_rdata [0:N_XA_A-1];
 
-    mayn_div #(.XLEN(XLEN)) u_div (
-        .clk    (clk),
-        .rst_n  (rst_n),
-        .req    (div_gnt_v),
-        .we     (rem_we[div_gnt_id]),
-        .offset (rem_offset[div_gnt_id][3:0]),
-        .wdata  (rem_wdata[div_gnt_id]),
-        .rdata  (div_rdata),
-        .ready  (div_ready)
-    );
+    genvar d, f, a;
+    generate
+        if (N_DIV == 0) begin : gen_no_div
+            assign div_rdata[0] = '0;
+            assign div_ready[0] = 1'b1;
+        end
+        for (d = 0; d < N_DIV; d++) begin : gen_div
+            mayn_div #(.XLEN(XLEN)) u_div (
+                .clk    (clk),
+                .rst_n  (rst_n),
+                .req    (div_gnt_v[d]),
+                .we     (rem_we[div_gnt_id[d]]),
+                .offset (rem_offset[div_gnt_id[d]][3:0]),
+                .wdata  (rem_wdata[div_gnt_id[d]]),
+                .rdata  (div_rdata[d]),
+                .ready  (div_ready[d])
+            );
+        end
 
-    mayn_fpu #(.XLEN(XLEN)) u_fpu (
-        .clk    (clk),
-        .rst_n  (rst_n),
-        .req    (fpu_gnt_v),
-        .we     (rem_we[fpu_gnt_id]),
-        .offset (rem_offset[fpu_gnt_id][3:0]),
-        .wdata  (rem_wdata[fpu_gnt_id][31:0]),
-        .rdata  (fpu_rdata),
-        .ready  (fpu_ready)
-    );
+        if (N_FPU == 0) begin : gen_no_fpu
+            assign fpu_rdata[0] = '0;
+            assign fpu_ready[0] = 1'b1;
+        end
+        for (f = 0; f < N_FPU; f++) begin : gen_fpu
+            if (FPU_HALF_CLK) begin : gen_fpu_cdc
+                logic            fpu_clk_div;
+                logic            f_req, f_we, f_rdy;
+                logic [3:0]      f_off;
+                logic [XLEN-1:0] f_wd, f_rd;
+                always_ff @(posedge clk or negedge rst_n) begin
+                    if (!rst_n) fpu_clk_div <= 1'b0;
+                    else        fpu_clk_div <= ~fpu_clk_div;
+                end
+                mayn_cdc_tile #(.XLEN(XLEN), .OFF_W(4)) u_fpu_cdc (
+                    .sys_clk     (clk),
+                    .sys_rst_n   (rst_n),
+                    .sys_req     (fpu_gnt_v[f]),
+                    .sys_we      (rem_we[fpu_gnt_id[f]]),
+                    .sys_offset  (rem_offset[fpu_gnt_id[f]][3:0]),
+                    .sys_wdata   (rem_wdata[fpu_gnt_id[f]]),
+                    .sys_rdata   (fpu_rdata[f]),
+                    .sys_ready   (fpu_ready[f]),
+                    .tile_clk    (fpu_clk_div),
+                    .tile_rst_n  (rst_n),
+                    .tile_req    (f_req),
+                    .tile_we     (f_we),
+                    .tile_offset (f_off),
+                    .tile_wdata  (f_wd),
+                    .tile_rdata  (f_rd),
+                    .tile_ready  (f_rdy)
+                );
+                mayn_fpu #(.XLEN(XLEN)) u_fpu (
+                    .clk    (fpu_clk_div),
+                    .rst_n  (rst_n),
+                    .req    (f_req),
+                    .we     (f_we),
+                    .offset (f_off),
+                    .wdata  (f_wd[31:0]),
+                    .rdata  (f_rd),
+                    .ready  (f_rdy)
+                );
+            end else begin : gen_fpu_sync
+                mayn_fpu #(.XLEN(XLEN)) u_fpu (
+                    .clk    (clk),
+                    .rst_n  (rst_n),
+                    .req    (fpu_gnt_v[f]),
+                    .we     (rem_we[fpu_gnt_id[f]]),
+                    .offset (rem_offset[fpu_gnt_id[f]][3:0]),
+                    .wdata  (rem_wdata[fpu_gnt_id[f]][31:0]),
+                    .rdata  (fpu_rdata[f]),
+                    .ready  (fpu_ready[f])
+                );
+            end
+        end
+
+        if (N_XALU == 0) begin : gen_no_xalu
+            assign xalu_rdata[0] = '0;
+        end
+        for (a = 0; a < N_XALU; a++) begin : gen_xalu
+            logic xalu_rdy_unused;
+            mayn_alu #(.XLEN(XLEN), .HAS_MUL(1'b1), .PIPE_MUL(1'b0)) u_xalu (
+                .clk    (clk),
+                .rst_n  (rst_n),
+                .we     (xalu_gnt_v[a] && rem_we[xalu_gnt_id[a]]),
+                .offset (rem_offset[xalu_gnt_id[a]][3:0]),
+                .wdata  (rem_wdata[xalu_gnt_id[a]]),
+                .rdata  (xalu_rdata[a]),
+                .ready  (xalu_rdy_unused)
+            );
+        end
+    endgenerate
 
     // Shared UART (Tile 0x300)
     wire sh_uart_tx_v = shuart_gnt_v && rem_we[shuart_gnt_id] && (rem_offset[shuart_gnt_id][1:0] == 2'h0);
@@ -456,12 +587,6 @@ module mayn_mp_soc #(
             end else if (dma_gnt_v && (int'(dma_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = dma_reg_rdata;
                 rem_ready_c[c2] = dma_reg_ready;
-            end else if (div_gnt_v && (int'(div_gnt_id) == c2)) begin
-                rem_rdata_c[c2] = div_rdata;
-                rem_ready_c[c2] = div_ready;
-            end else if (fpu_gnt_v && (int'(fpu_gnt_id) == c2)) begin
-                rem_rdata_c[c2] = fpu_rdata;
-                rem_ready_c[c2] = fpu_ready;
             end else if (shuart_gnt_v && (int'(shuart_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = '0;
                 rem_ready_c[c2] = 1'b1;
@@ -470,6 +595,24 @@ module mayn_mp_soc #(
                     if (mb_gnt_v[m2] && (int'(mb_gnt_id[m2]) == c2)) begin
                         rem_rdata_c[c2] = mb_rdata[m2];
                         rem_ready_c[c2] = mb_ready[m2];
+                    end
+                end
+                for (int d2 = 0; d2 < N_DIV; d2++) begin
+                    if (div_gnt_v[d2] && (int'(div_gnt_id[d2]) == c2)) begin
+                        rem_rdata_c[c2] = div_rdata[d2];
+                        rem_ready_c[c2] = div_ready[d2];
+                    end
+                end
+                for (int f2 = 0; f2 < N_FPU; f2++) begin
+                    if (fpu_gnt_v[f2] && (int'(fpu_gnt_id[f2]) == c2)) begin
+                        rem_rdata_c[c2] = fpu_rdata[f2];
+                        rem_ready_c[c2] = fpu_ready[f2];
+                    end
+                end
+                for (int a2 = 0; a2 < N_XALU; a2++) begin
+                    if (xalu_gnt_v[a2] && (int'(xalu_gnt_id[a2]) == c2)) begin
+                        rem_rdata_c[c2] = xalu_rdata[a2];
+                        rem_ready_c[c2] = 1'b1;
                     end
                 end
             end

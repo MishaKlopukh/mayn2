@@ -1,0 +1,21 @@
+# Example MAYN-32 Compact PC Configuration for Digilent Basys 3 (XC7A35T)
+# Run: ./build/mayn_cfg soc/basys3_32_pc.toml --write
+
+[soc]
+board        = "basys3"
+xlen         = 32
+cores        = 6
+lram_words   = 4096
+shram_words  = 4096
+local_mul    = "comb"
+fpu_half_clk = true
+
+[modules]
+mbox       = 4
+uart       = 1
+dma        = 1
+div        = 1
+fpu        = 1
+vga        = 1
+ps2        = 1
+qspi-psram = 1
