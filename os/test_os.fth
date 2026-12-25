@@ -20,6 +20,39 @@ PS
 RUN-TASKS
 CR
 
+\ 1b. Preemptive Multitasking: two tight CPU-hog loops with ZERO YIELD!
+VARIABLE _cnt_a
+VARIABLE _cnt_b
+VARIABLE _last_b
+VARIABLE _interleaves
+0 _cnt_a !  0 _cnt_b !  0 _last_b !  0 _interleaves !
+
+: CPU-HOG-A
+    40 0 DO
+        1 _cnt_a +!
+        _cnt_b @ DUP _last_b @ <> IF
+            _last_b !
+            1 _interleaves +!
+        ELSE
+            DROP
+        THEN
+    LOOP ;
+
+: CPU-HOG-B
+    40 0 DO
+        1 _cnt_b +!
+    LOOP ;
+
+: TEST-PREEMPT
+    250 PREEMPT-ON
+    ['] CPU-HOG-A SPAWN DROP
+    ['] CPU-HOG-B SPAWN DROP
+    RUN-TASKS
+    PREEMPT-OFF
+    ." Preempt: A=" _cnt_a @ . ." B=" _cnt_b @ .
+    ." interleaves=" _interleaves @ . ." irq_ticks=" IRQ-TICKS@ . CR ;
+TEST-PREEMPT
+
 \ 2. RAMFS: write files, list, read, and execute a stored Forth script
 : SETUP-FS
     S" Hello from MAYN-OS RAMFS!" S" readme.txt" FWRITE

@@ -1,0 +1,88 @@
+// Example 07: Hardware Divider (Tile 0x600) + IEEE-754 FPU (Tile 0x700)
+// Runs identically on: mayn_soc_emu (64b), mayn32_soc_emu (32b),
+//                      mayn32_mp_rtl (32b Verilator), mayn64_mp_rtl (64b Verilator)!
+//
+// Computes:
+//   1. DIV: 294 / 7 = 42, 299 % 7 = 5 -> prints '4' '2' ' ' '5'
+//   2. FPU: ((float)100 / (float)4) + ((float)8 * (float)2) + (float)1 = 25.0 + 16.0 + 1.0 = 42.0
+//           FTOI(42.0) = 42 -> prints " 42\n"
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const DIV_BASE 0x30000
+.const FPU_BASE 0x40000
+.const TILE_DIV 0x600
+.const TILE_FPU 0x700
+
+.org 0x40
+VAR_F1: .word 0
+VAR_F2: .word 0
+
+main:
+    // Map Divider (0x600) onto Window 2 (0x30000)
+    2        ~> MUX_IDX
+    TILE_DIV ~> MUX_TILE
+    0        ~> MUX_OFFSET
+    1        ~> MUX_CTRL
+
+    // Map FPU (0x700) onto Window 3 (0x40000)
+    3        ~> MUX_IDX
+    TILE_FPU ~> MUX_TILE
+    0        ~> MUX_OFFSET
+    1        ~> MUX_CTRL
+
+    // --- 1. Hardware Divider: 294 / 7 = 42, 299 % 7 = 5 ---
+    294 ~> DIV_BASE + 0
+    7   ~> DIV_BASE + 1
+    #DIV_BASE + 4 ~> FP         // FP = 42 (UDIV)
+
+    // Print FP (42) as two decimal digits using hardware divider!
+    #FP ~> DIV_BASE + 0
+    10  ~> DIV_BASE + 1
+    ADD #DIV_BASE + 4, 48, RA
+    PUTC #RA
+    ADD #DIV_BASE + 5, 48, RA
+    PUTC #RA
+    PUTC ' '
+
+    299 ~> DIV_BASE + 0
+    7   ~> DIV_BASE + 1
+    ADD #DIV_BASE + 5, 48, RA   // 299 % 7 = 5
+    PUTC #RA
+    PUTC ' '
+
+    // --- 2. IEEE-754 FPU: (100.0 / 4.0) + (8.0 * 2.0) + 1.0 = 42.0 ---
+    100 ~> FPU_BASE + 0
+    #FPU_BASE + 8 ~> VAR_F1     // 100.0f
+    4   ~> FPU_BASE + 0
+    #FPU_BASE + 8 ~> FPU_BASE + 1 // B = 4.0f
+    #VAR_F1       ~> FPU_BASE + 0 // A = 100.0f
+    #FPU_BASE + 7 ~> VAR_F1     // VAR_F1 = 100.0f / 4.0f = 25.0f
+
+    8   ~> FPU_BASE + 0
+    #FPU_BASE + 8 ~> VAR_F2     // 8.0f
+    2   ~> FPU_BASE + 0
+    #FPU_BASE + 8 ~> FPU_BASE + 1 // B = 2.0f
+    #VAR_F2       ~> FPU_BASE + 0 // A = 8.0f
+    #FPU_BASE + 6 ~> FPU_BASE + 1 // B = 16.0f
+    #VAR_F1       ~> FPU_BASE + 0 // A = 25.0f
+    #FPU_BASE + 4 ~> VAR_F1     // VAR_F1 = 41.0f
+
+    1   ~> FPU_BASE + 0
+    #FPU_BASE + 8 ~> FPU_BASE + 1 // B = 1.0f
+    #VAR_F1       ~> FPU_BASE + 0 // A = 41.0f
+    #FPU_BASE + 4 ~> FPU_BASE + 0 // A = 42.0f
+    #FPU_BASE + 9 ~> FP         // FTOI(42.0f) = 42
+
+    // Print FP (42) via hardware divider
+    #FP ~> DIV_BASE + 0
+    10  ~> DIV_BASE + 1
+    ADD #DIV_BASE + 4, 48, RA
+    PUTC #RA
+    ADD #DIV_BASE + 5, 48, RA
+    PUTC #RA
+    PUTC '\n'
+    HALT

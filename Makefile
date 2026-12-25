@@ -2,12 +2,19 @@ CC ?= cc
 CFLAGS ?= -O3 -Wall -Wextra -Werror
 BUILD = build
 
+SDL_CFLAGS := $(shell pkg-config --cflags sdl2 2>/dev/null)
+SDL_LIBS   := $(shell pkg-config --libs sdl2 2>/dev/null)
+ifneq ($(strip $(SDL_LIBS)),)
+SOC_SDL_FLAGS := -DMAYN_SDL2 $(SDL_CFLAGS)
+SOC_SDL_LIBS  := $(SDL_LIBS)
+endif
+
 EMU_SRCS = emu/mayn_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c
-SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_blk.c
+SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_blk.c emu/mod_dma.c emu/mod_div.c emu/mod_fpu.c emu/mod_input.c emu/mod_fb.c
 
 BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as
 
-.PHONY: all clean test forth os-image test-forth test-forth-soc test-asm test-nc test-os
+.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui
 
 all: $(BINS)
 
@@ -21,10 +28,10 @@ $(BUILD)/mayn32_emu: $(EMU_SRCS) | $(BUILD)
 	$(CC) $(CFLAGS) -DMAYN_BITS=32 $(EMU_SRCS) -o $@
 
 $(BUILD)/mayn_soc_emu: $(SOC_SRCS) | $(BUILD)
-	$(CC) $(CFLAGS) -DMAYN_BITS=64 $(SOC_SRCS) -o $@
+	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -DMAYN_BITS=64 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
 
 $(BUILD)/mayn32_soc_emu: $(SOC_SRCS) | $(BUILD)
-	$(CC) $(CFLAGS) -DMAYN_BITS=32 $(SOC_SRCS) -o $@
+	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -DMAYN_BITS=32 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
 
 $(BUILD)/mayn_asm: tools/mayn_asm.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
@@ -106,6 +113,69 @@ test-asm: all forth
 	@printf 'CODE INC1\n  0 rSP >REL 1 rRA 0 SWI1,\n  0 rRA >REL 0 rRA 1 SWI1,\n  rSP >REL 0 1 0 rRA SWI1,\nEND-CODE\n41 INC1 . CR BYE\n' | cat $(FORTH64_SRCS) - | $(BUILD)/mayn_emu $(BUILD)/forth64.bin
 	@echo "--- MAYN-Forth Native CODE Word (32b) ---"
 	@printf 'CODE INC1\n  0 rSP >REL 1 rRA 0 SWI1,\n  0 rRA >REL 0 rRA 1 SWI1,\n  rSP >REL 0 1 0 rRA SWI1,\nEND-CODE\n41 INC1 . CR BYE\n' | cat $(FORTH32_SRCS) - | $(BUILD)/mayn32_emu $(BUILD)/forth32.bin
+
+rtl: | $(BUILD)
+	verilator --cc --exe --build -j 0 -Wall --Mdir $(BUILD)/verilator \
+		--top-module mayn32_soc \
+		rtl/mayn32_soc.sv rtl/mayn32_core.sv rtl/mayn32_alu.sv rtl/tb_mayn32.cpp \
+		-o ../mayn32_rtl
+
+test-rtl: all forth rtl
+	@echo "--- RTL Sim: 01_hello ---"
+	$(BUILD)/mayn_as -32 -o $(BUILD)/01_32.bin examples/01_hello.masm
+	$(BUILD)/mayn32_rtl $(BUILD)/01_32.bin
+	@echo "--- RTL Sim: 02_alu_and_stack ---"
+	$(BUILD)/mayn_as -32 -o $(BUILD)/02_32.bin examples/02_alu_and_stack.masm
+	$(BUILD)/mayn32_rtl -d $(BUILD)/02_32.bin
+	@echo "--- RTL Sim: 03_timer ---"
+	$(BUILD)/mayn_as -32 -o $(BUILD)/03_32.bin examples/03_timer.masm
+	$(BUILD)/mayn32_rtl -d $(BUILD)/03_32.bin
+	@echo "--- RTL Sim: MAYN-Forth on Silicon! ---"
+	@printf ': SQUARE DUP * ;\n6 SQUARE . CR\n-42 . CR\nBYE\n' | cat $(FORTH32_SRCS) - | $(BUILD)/mayn32_rtl $(BUILD)/forth32.bin
+
+MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv
+
+rtl-mp: | $(BUILD)
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 --Mdir $(BUILD)/verilator_mp32 \
+		-CFLAGS "-DMAYN_XLEN=32" --top-module mayn_mp_soc \
+		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn32_mp_rtl
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 --Mdir $(BUILD)/verilator_mp64 \
+		-CFLAGS "-DMAYN_XLEN=64" --top-module mayn_mp_soc \
+		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn64_mp_rtl
+
+test-rtl-mp: os-image rtl-mp
+	@echo "--- 4-Core Pipelined MAYN32 RTL: MAYN-OS + Arbitrary-Code SMP ---"
+	@printf 'OS-BOOT CORES\nSMP-KERNEL 0 rSP >REL 1 16 1 SWI1, 0 rSP >REL 1 17 1 SWI1, 0 0 1 16 22 SWI1, 0 rSP >REL 1 17 2 SWI1, 0 0 1 rFP 20 SWI1, END-KERNEL CONSTANT K-SQ\n: T K-SQ 6 6 SMP-CALL DROP K-SQ 10 23 SMP-CALL DROP 2 0 DO SMP-WAIT SWAP ." [Core " . ." ] = " . CR LOOP ; T\nSMP-SHUTDOWN BYE\n' | $(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@echo "--- 4-Core Pipelined MAYN64 RTL: MAYN-OS + Arbitrary-Code SMP ---"
+	@printf 'OS-BOOT CORES\nSMP-KERNEL 0 rSP >REL 1 16 1 SWI1, 0 rSP >REL 1 17 1 SWI1, 0 0 1 16 22 SWI1, 0 rSP >REL 1 17 2 SWI1, 0 0 1 rFP 20 SWI1, END-KERNEL CONSTANT K-SQ\n: T K-SQ 6 6 SMP-CALL DROP K-SQ 10 23 SMP-CALL DROP 2 0 DO SMP-WAIT SWAP ." [Core " . ." ] = " . CR LOOP ; T\nSMP-SHUTDOWN BYE\n' | $(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+
+test-dma-intc: all rtl-mp
+	$(BUILD)/mayn_as -o $(BUILD)/06_64.bin examples/06_dma_and_intc.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/06_32.bin examples/06_dma_and_intc.masm
+	@echo "--- DMA + INTC on C Emulator (64b & 32b) ---"
+	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/06_64.bin
+	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/06_32.bin
+	@echo "--- DMA + INTC on Pipelined Verilator RTL (32b & 64b) ---"
+	$(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/06_32.bin
+	$(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/06_64.bin
+
+test-div-fpu: all rtl-mp
+	$(BUILD)/mayn_as -o $(BUILD)/07_64.bin examples/07_div_and_fpu.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/07_32.bin examples/07_div_and_fpu.masm
+	@echo "--- Divider + FPU on C Emulator (64b & 32b) ---"
+	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/07_64.bin
+	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/07_32.bin
+	@echo "--- Divider + FPU on Pipelined Verilator RTL (32b & 64b) ---"
+	$(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/07_32.bin
+	$(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/07_64.bin
+
+test-gui: os-image
+	@echo "--- MAYN-GUI Display & Input Automated Test (64b & 32b) ---"
+	@printf 'OS-BOOT GUI-TEST SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/gui_demo.fth - | $(BUILD)/mayn_soc_emu -n 2 --fb-out $(BUILD)/gui_test64.ppm -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin
+	@printf 'OS-BOOT GUI-TEST SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/gui_demo.fth - | $(BUILD)/mayn32_soc_emu -n 2 --fb-out $(BUILD)/gui_test32.ppm -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin
+
+run-gui: os-image
+	@printf 'OS-BOOT GUI-RUN SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/gui_demo.fth - | $(BUILD)/mayn_soc_emu -n 2 -G -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin
 
 clean:
 	rm -rf $(BUILD)

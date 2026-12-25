@@ -1,50 +1,205 @@
 \ ============================================================================
-\ MAYN-OS v0.1 — Cooperative Multitasking Forth OS for MAYN64 & MAYN32
+\ MAYN-OS v0.4 — Preemptive & Cooperative Multi-Core Forth OS (MAYN64 & MAYN32)
 \ Requires: pre.fth, arch64/32.fth, prims.fth, core.fth, soc.fth
 \ ============================================================================
 
 \ ----------------------------------------------------------------------------
-\ 1. Native Context Switcher & Cooperative Task Scheduler
+\ 1. Native Context Switcher, Preemptive Timer-IRQ ISR & Task Scheduler
 \ ----------------------------------------------------------------------------
-\ TCB layout (6 cells per task):
-\   +0: state   (0 = FREE, 1 = READY, 2 = SLEEPING)
+\ TCB layout (8 cells per task):
+\   +0: state      (0 = FREE, 1 = READY, 2 = SLEEPING)
 \   +1: saved SP
 \   +2: saved FP
-\   +3: wake_at (cycle target when SLEEPING)
+\   +3: wake_at    (cycle target when SLEEPING)
 \   +4: dstack_top
 \   +5: rstack_top
+\   +6: ctx_mode   (0 = COOP, 1 = PREEMPT)
+\   +7: ticks      (timer IRQ ticks charged to this task)
 
 8 CONSTANT MAX-TASKS
-6 CONSTANT TCB-SIZE
+8 CONSTANT TCB-SIZE
 0 CONSTANT T-FREE
 1 CONSTANT T-READY
 2 CONSTANT T-SLEEP
 
 MAX-TASKS TCB-SIZE * BUFFER: _tcbs
 VARIABLE _cur_tid
+VARIABLE _preempt_en
+VARIABLE _preempt_q
+VARIABLE _irq_ticks
+VARIABLE _isr_cur_tid
+VARIABLE _isr_try_tid
+VARIABLE _isr_cnt
+
 0 _cur_tid !
+0 _preempt_en !
+0 _preempt_q !
+0 _irq_ticks !
 
 : TCB ( tid -- addr )
     TCB-SIZE * _tcbs + ;
 
-\ Native context switch: ( old-tcb new-tcb -- )
-\ Saves SP & FP into old-tcb (+1, +2), loads SP & FP from new-tcb (+1, +2)
-\ Note: VAR_IP is saved on the return stack automatically by entering (SWITCH)!
+: IRQ-OFF ( -- )
+    0 INT-ENABLE ! ;
+
+: IRQ-ON ( -- )
+    _preempt_en @ IF
+        1 INT-PEND !
+        _preempt_q @ INT-PERIOD !
+        1 INT-ENABLE !
+    THEN ;
+
+: IRQ-TICKS@ ( -- n )
+    _irq_ticks @ ;
+
+\ Shared native routine: resume a preempted task whose SP & FP are loaded.
+\ FP points to 9-word frame: [0:RA, 1:RB, 2:RC, 3:RP, 4:saved_ip, 5:ALU_A, 6:ALU_B, 7:VAR_IP, 8:VAR_TMP]
+CREATE _resume_preempt
+    0 rFP >REL 1 75 8 SWI1,     \ #FP+8 -> VAR_TMP (75)
+    0 rFP >REL 1 64 7 SWI1,     \ #FP+7 -> VAR_IP  (64)
+    0 rFP >REL 1 17 6 SWI1,     \ #FP+6 -> ALU_B   (17)
+    0 rFP >REL 1 16 5 SWI1,     \ #FP+5 -> ALU_A   (16)
+    0 rFP >REL 1 rRP 3 SWI1,    \ #FP+3 -> RP
+    0 rFP >REL 1 rRC 2 SWI1,    \ #FP+2 -> RC
+    0 rFP >REL 1 rRB 1 SWI1,    \ #FP+1 -> RB
+    0 rFP >REL 1 rRA 0 SWI1,    \ #FP+0 -> RA
+    0 rFP >REL 0 rFP 9 SWI1,    \ FP+9  -> FP
+    0 rFP >REL 1 62 -5 SWI1,    \ #FP-5 -> INT_RETI (atomic RP-preserving return!)
+
+\ Cooperative-to-preempted bridge: re-enables timer IRQ if _preempt_en != 0, then resumes
+CREATE _switch_preempt
+    0 0 1 rRC _preempt_en SWI0,     \ RC = *_preempt_en
+    0 0 0 rRB _resume_preempt SWI0, \ RB = _resume_preempt (if RC == 0)
+    0 rIP >REL 0 rRA 2 SWI1,        \ RA = IP + 2 (if RC != 0)
+    0 0 1 rIP rSW SWI1,             \ branch
+    0 0 0 58 1 SWI1,                \ 1 -> INT_PEND
+    0 0 1 59 _preempt_q SWI0,       \ *_preempt_q -> INT_PERIOD (reset counter)
+    0 0 0 57 1 SWI1,                \ 1 -> INT_ENABLE
+    0 0 0 rIP _resume_preempt SWI0, \ jump to _resume_preempt
+
+\ Hardware Timer-IRQ Preemptive Scheduler ISR (runs with in_irq = 1)
+CREATE _preempt_isr
+    \ 1. Push full 9-word machine context onto interrupted task's return stack
+    0 rFP >REL 0 rFP -9 SWI1,       \ FP - 9 -> FP
+    rFP >REL 0 1 0 rRA SWI1,        \ #RA -> FP+0
+    rFP >REL 0 1 1 rRB SWI1,        \ #RB -> FP+1
+    rFP >REL 0 1 2 rRC SWI1,        \ #RC -> FP+2
+    rFP >REL 0 1 3 rRP SWI1,        \ #RP -> FP+3
+    rFP >REL 0 1 4 61 SWI1,         \ #INT_SAVED_IP -> FP+4
+    rFP >REL 0 1 5 16 SWI1,         \ #ALU_A -> FP+5
+    rFP >REL 0 1 6 17 SWI1,         \ #ALU_B -> FP+6
+    rFP >REL 0 1 7 64 SWI1,         \ #VAR_IP -> FP+7
+    rFP >REL 0 1 8 75 SWI1,         \ #VAR_TMP -> FP+8
+
+    \ 2. Clear pending timer IRQ (bit 0) and increment _irq_ticks
+    0 0 0 58 1 SWI1,                \ 1 -> INT_PEND
+    0 0 1 rRA _irq_ticks SWI0,      \ RA = *_irq_ticks
+    0 rRA >REL 0 rRA 1 SWI1,        \ RA = RA + 1
+    0 0 1 _irq_ticks rRA SWI0,      \ RA -> *_irq_ticks
+
+    \ 3. Save current task SP, FP, ctx_mode=1 into cur_tcb and bump cur_tcb[7]
+    0 0 1 rRA _cur_tid SWI0,        \ RA = *_cur_tid
+    0 0 1 _isr_cur_tid rRA SWI0,    \ _isr_cur_tid = cur_tid
+    0 0 1 16 rRA SWI1,              \ cur_tid -> ALU_A
+    0 0 0 17 3 SWI1,                \ 3 -> ALU_B
+    0 0 1 16 26 SWI1,               \ #ALU_SHL -> ALU_A (cur_tid * 8)
+    0 0 0 17 _tcbs SWI0,            \ _tcbs -> ALU_B
+    0 0 1 rRB 20 SWI1,              \ RB = cur_tcb
+    rRB >REL 0 1 1 rSP SWI1,        \ cur_tcb[1] = SP
+    rRB >REL 0 1 2 rFP SWI1,        \ cur_tcb[2] = FP
+    rRB >REL 0 0 6 1 SWI1,          \ cur_tcb[6] = 1 (CTX-PREEMPT)
+    0 rRB >REL 1 rRA 7 SWI1,        \ RA = cur_tcb[7]
+    0 rRA >REL 0 rRA 1 SWI1,        \ RA++
+    rRB >REL 0 1 7 rRA SWI1,        \ cur_tcb[7] = RA
+
+    \ 4. Round-robin scan for next T-READY task (7 tries)
+    0 0 1 rRA _isr_cur_tid SWI0,
+    0 0 1 _isr_try_tid rRA SWI0,
+    0 0 0 rRB 7 SWI1,
+    0 0 1 _isr_cnt rRB SWI0,
+
+HERE                                \ ( loop_addr )
+    \ try_tid = (try_tid + 1) & 7
+    0 0 1 rRA _isr_try_tid SWI0,
+    0 rRA >REL 0 16 1 SWI1,         \ try_tid + 1 -> ALU_A
+    0 0 0 17 7 SWI1,                \ 7 -> ALU_B
+    0 0 1 rRA 23 SWI1,              \ RA = #ALU_AND
+    0 0 1 _isr_try_tid rRA SWI0,
+
+    \ try_tcb = _tcbs + (try_tid << 3)
+    0 0 1 16 rRA SWI1,
+    0 0 0 17 3 SWI1,
+    0 0 1 16 26 SWI1,
+    0 0 0 17 _tcbs SWI0,
+    0 0 1 rRB 20 SWI1,              \ RB = try_tcb
+    0 0 1 75 rRB SWI1,              \ VAR_TMP (75) = try_tcb
+
+    \ If try_tcb[0] == T-READY (1) -> jump to _isr_found
+    0 rRB >REL 1 16 0 SWI1,
+    0 0 0 17 1 SWI1,
+    0 0 1 rRC 29 SWI1,              \ RC = #ALU_EQ
+    0 0 0 rRA 0 SWI0, HERE 1-       \ ( loop_addr found_patch )
+    0 rIP >REL 0 rRB 2 SWI1,        \ RB = fallthrough
+    0 0 1 rIP rSW SWI1,             \ if READY -> _isr_found
+
+    \ Decrement _isr_cnt; if > 0 loop, else resume current task
+    0 0 1 rRA _isr_cnt SWI0,
+    0 rRA >REL 0 rRC -1 SWI1,
+    0 0 1 _isr_cnt rRC SWI0,
+    SWAP 0 0 0 rRA 4 ROLL SWI0,     \ ( found_patch ) emit jump target = loop_addr!
+    0 0 0 rRB _resume_preempt SWI0,
+    0 0 1 rIP rSW SWI1,
+
+HERE SWAP !                         \ patch _isr_found target!
+    \ Switch to try_tid (try_tcb is in VAR_TMP = 75)
+    0 0 1 rRA _isr_try_tid SWI0,
+    0 0 1 _cur_tid rRA SWI0,
+    0 0 1 rRB 75 SWI1,              \ RB = next_tcb
+    0 rRB >REL 1 rSP 1 SWI1,        \ SP = next_tcb[1]
+    0 rRB >REL 1 rFP 2 SWI1,        \ FP = next_tcb[2]
+    0 rRB >REL 1 rRC 6 SWI1,        \ RC = next_tcb[6] (ctx_mode)
+    0 0 0 rRA _resume_preempt SWI0, \ if PREEMPT -> _resume_preempt
+    0 rIP >REL 0 rRB 2 SWI1,        \ if COOP -> fallthrough
+    0 0 1 rIP rSW SWI1,
+    0 0 1 62 69 SWI1,               \ #VAR_XT_EXIT (69) -> INT_RETI (atomic COOP resume!)
+
+\ Native context switch: ( old-tcb new-tcb -- )  Called with IRQ-OFF
 CODE (SWITCH)
-    0 rSP >REL 1 rRA 0 SWI1,    \ RA = new-tcb
-    0 rSP >REL 1 rRB 1 SWI1,    \ RB = old-tcb
-    0 rSP >REL 0 rSP 2 SWI1,    \ pop both args before saving SP
-    rRB >REL 0 1 1 rSP SWI1,    \ old-tcb[1] = SP
-    rRB >REL 0 1 2 rFP SWI1,    \ old-tcb[2] = FP
-    0 rRA >REL 1 rSP 1 SWI1,    \ SP = new-tcb[1]
-    0 rRA >REL 1 rFP 2 SWI1,    \ FP = new-tcb[2]
+    0 rSP >REL 1 rRA 0 SWI1,        \ RA = new-tcb
+    0 rSP >REL 1 rRB 1 SWI1,        \ RB = old-tcb
+    0 rSP >REL 0 rSP 2 SWI1,        \ pop both args before saving SP
+    rRB >REL 0 1 1 rSP SWI1,        \ old-tcb[1] = SP
+    rRB >REL 0 1 2 rFP SWI1,        \ old-tcb[2] = FP
+    rRB >REL 0 0 6 0 SWI1,          \ old-tcb[6] = 0 (CTX-COOP)
+    0 rRA >REL 1 rSP 1 SWI1,        \ SP = new-tcb[1]
+    0 rRA >REL 1 rFP 2 SWI1,        \ FP = new-tcb[2]
+    0 rRA >REL 1 rRC 6 SWI1,        \ RC = new-tcb[6] (ctx_mode)
+    0 0 0 rRA _switch_preempt SWI0, \ if PREEMPT -> _switch_preempt
+    0 rIP >REL 0 rRB 2 SWI1,        \ if COOP -> NEXT,
+    0 0 1 rIP rSW SWI1,
 END-CODE
 
 : SWITCH ( old-tcb new-tcb -- )
     (SWITCH) ;
 
+\ PREEMPT-ON ( quantum -- )  Enable hardware timer-IRQ preemptive multitasking
+: PREEMPT-ON ( quantum -- )
+    IRQ-OFF
+    _preempt_q !
+    _preempt_isr INT-VEC !
+    1 _preempt_en !
+    IRQ-ON ;
+
+\ PREEMPT-OFF ( -- )  Disable preemptive multitasking (back to cooperative)
+: PREEMPT-OFF ( -- )
+    0 _preempt_en !
+    0 INT-ENABLE !
+    0 INT-PERIOD ! ;
+
 \ Initialize Task 0 (the boot/shell task)
 : SCHED-INIT
+    PREEMPT-OFF
+    0 _irq_ticks !
     _tcbs MAX-TASKS TCB-SIZE * ERASE
     T-READY 0 TCB !
     12288 0 TCB 4 + !
@@ -80,19 +235,21 @@ VARIABLE _now
         DUP TCB @ T-READY = IF UNLOOP EXIT THEN
         DROP
     LOOP
-    \ If all other tasks are sleeping, wait a bit and retry
     _cur_tid @ ;
 
 \ YIELD ( -- )  Cooperatively switch to the next READY task
 : YIELD
+    IRQ-OFF
     _cur_tid @
     _next_ready
-    2DUP = IF 2DROP EXIT THEN
+    2DUP = IF 2DROP IRQ-ON EXIT THEN
     DUP _cur_tid !
-    SWAP TCB SWAP TCB SWITCH ;
+    SWAP TCB SWAP TCB SWITCH
+    IRQ-ON ;
 
 \ TASK-SLEEP ( cycles -- )  Put current task to sleep for N cycles
 : TASK-SLEEP
+    IRQ-OFF
     CYCLES@ + _cur_tid @ TCB 3 + !
     T-SLEEP _cur_tid @ TCB !
     BEGIN
@@ -103,13 +260,16 @@ VARIABLE _now
         2DUP <> IF
             DUP _cur_tid !
             SWAP TCB SWAP TCB SWITCH
+            IRQ-OFF
         ELSE
             2DROP 1 SLEEP
         THEN
-    REPEAT ;
+    REPEAT
+    IRQ-ON ;
 
 \ TASK-EXIT ( -- )  Mark current task FREE and switch away
 : TASK-EXIT
+    IRQ-OFF
     T-FREE _cur_tid @ TCB !
     _cur_tid @
     BEGIN
@@ -119,11 +279,13 @@ VARIABLE _now
         DROP 1 SLEEP
     REPEAT
     DUP _cur_tid !
-    SWAP TCB SWAP TCB SWITCH ;
+    SWAP TCB SWAP TCB SWITCH
+    IRQ-ON ;
 
 \ Trampoline executed by every newly spawned task:
-\ Runs task XT (passed on its data stack), then calls TASK-EXIT
+\ Re-enables IRQs (if preemptive mode is active), runs xt, then calls TASK-EXIT
 : (TASK-START) ( xt -- )
+    IRQ-ON
     EXECUTE
     TASK-EXIT ;
 
@@ -132,7 +294,8 @@ VARIABLE _v_task_start
 
 \ SPAWN ( xt -- tid )  Create a new READY task executing xt
 : SPAWN
-    _find_free_tid DUP 0< IF NIP EXIT THEN
+    IRQ-OFF
+    _find_free_tid DUP 0< IF NIP IRQ-ON EXIT THEN
     >R                      \ R: tid; stack: ( xt )
     HERE TASK-STK-SZ +      \ dstack_top
     TASK-STK-SZ ALLOT
@@ -147,10 +310,12 @@ VARIABLE _v_task_start
     \ Seed task's data stack with xt
     1- SWAP OVER !          \ dtop - 1 holds xt
     R@ TCB 1 + !            \ saved SP = dtop - 1
+    0 R@ TCB 6 + !          \ ctx_mode = 0 (CTX-COOP)
+    0 R@ TCB 7 + !          \ ticks = 0
     T-READY R@ TCB !
-    R> ;
+    R> IRQ-ON ;
 
-\ RUN-TASKS ( -- )  Yield until all spawned tasks (1..MAX-TASKS-1) finish
+\ RUN-TASKS ( -- )  Wait until all spawned tasks (1..MAX-TASKS-1) finish
 : _any_bg_tasks ( -- flag )
     MAX-TASKS 1 DO
         I TCB @ T-FREE <> IF TRUE UNLOOP EXIT THEN
@@ -164,15 +329,16 @@ VARIABLE _v_task_start
 
 \ PS ( -- )  List all active tasks
 : PS
-    ." TID  STATE" CR
+    ." TID  STATE     TICKS" CR
     MAX-TASKS 0 DO
         I TCB @ DUP T-FREE <> IF
             I 3 .R SPACE SPACE
             CASE
-                T-READY OF ." READY"    ENDOF
+                T-READY OF ." READY   " ENDOF
                 T-SLEEP OF ." SLEEPING" ENDOF
-                ." UNKNOWN"
-            ENDCASE CR
+                ." UNKNOWN "
+            ENDCASE
+            SPACE SPACE I TCB 7 + @ . CR
         ELSE
             DROP
         THEN

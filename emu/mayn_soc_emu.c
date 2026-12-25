@@ -1,6 +1,11 @@
 #include "mayn_core.h"
 #include "mod_alu.h"
 #include "mod_blk.h"
+#include "mod_div.h"
+#include "mod_dma.h"
+#include "mod_fb.h"
+#include "mod_fpu.h"
+#include "mod_input.h"
 #include "mod_mailbox.h"
 #include "mod_muxer.h"
 #include "mod_sram.h"
@@ -17,12 +22,28 @@
 #define TILE_MAILBOX_BASE 0x200
 #define TILE_SHARED_UART  0x300
 #define TILE_BLK_DEV      0x400
+#define TILE_DMA          0x500
+#define TILE_DIV          0x600
+#define TILE_FPU          0x700
+#define TILE_FB           0x800
+#define TILE_INPUT        0x900
+
+typedef struct {
+    mayn_word_t vec;
+    mayn_word_t enable;
+    mayn_word_t pend;
+    mayn_word_t period;
+    mayn_word_t counter;
+    mayn_word_t saved_ip;
+    int         in_irq;
+} mod_intc_t;
 
 typedef struct {
     mayn_core_t  core;
     mod_alu_t    alu;
     mod_muxer_t  muxer;
     mod_timer_t  timer;
+    mod_intc_t   intc;
     mayn_word_t *local_ram;
     mayn_word_t  local_cells;
 } core_tile_t;
@@ -34,6 +55,11 @@ typedef struct {
     mod_mailbox_t mailboxes[MAX_MAILBOXES];
     uint32_t      n_mailboxes;
     mod_blk_t     blk;
+    mod_dma_t     dma;
+    mod_div_t     div;
+    mod_fpu_t     fpu;
+    mod_input_t   input;
+    mod_fb_t      fb;
     const char   *save_img_path;
     mayn_word_t   win_size;
 } soc_t;
@@ -64,6 +90,21 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     if (tile == TILE_BLK_DEV) {
         return mod_blk_read(&soc->blk, offset, val);
     }
+    if (tile == TILE_DMA) {
+        return mod_dma_read(&soc->dma, offset, val);
+    }
+    if (tile == TILE_DIV) {
+        return mod_div_read(&soc->div, offset, val);
+    }
+    if (tile == TILE_FPU) {
+        return mod_fpu_read(&soc->fpu, offset, val);
+    }
+    if (tile == TILE_FB) {
+        return mod_fb_read(&soc->fb, offset, val);
+    }
+    if (tile == TILE_INPUT) {
+        return mod_input_read(&soc->input, offset, val);
+    }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
         if (offset < t->local_cells) {
@@ -88,6 +129,21 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     if (tile == TILE_BLK_DEV) {
         return mod_blk_write(&soc->blk, offset, val);
     }
+    if (tile == TILE_DMA) {
+        return mod_dma_write(&soc->dma, offset, val);
+    }
+    if (tile == TILE_DIV) {
+        return mod_div_write(&soc->div, offset, val);
+    }
+    if (tile == TILE_FPU) {
+        return mod_fpu_write(&soc->fpu, offset, val);
+    }
+    if (tile == TILE_FB) {
+        return mod_fb_write(&soc->fb, offset, val);
+    }
+    if (tile == TILE_INPUT) {
+        return mod_input_write(&soc->input, offset, val);
+    }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
         if (offset < t->local_cells) {
@@ -109,7 +165,17 @@ static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, 
         if (addr >= 0x0008 && addr <= 0x000F) return mod_muxer_read(&t->muxer, addr - 0x0008, val);
         if (addr >= 0x0010 && addr <= 0x001F) return mod_alu_read(&t->alu, addr - 0x0010, val);
         if (addr >= 0x0020 && addr <= 0x002F) return mod_timer_read(&t->timer, addr - 0x0020, val);
-        if (addr >= 0x0030 && addr <= 0x003F) return mod_uart_read(addr - 0x0030, val);
+        if (addr >= 0x0030 && addr <= 0x0037) return mod_uart_read(addr - 0x0030, val);
+        if (addr >= 0x0038 && addr <= 0x003F) {
+            switch (addr - 0x0038) {
+                case 0: *val = t->intc.vec; return BUS_OK;
+                case 1: *val = t->intc.enable; return BUS_OK;
+                case 2: *val = t->intc.pend; return BUS_OK;
+                case 3: *val = t->intc.period; return BUS_OK;
+                case 5: *val = t->intc.saved_ip; return BUS_OK;
+                default: *val = 0; return BUS_OK;
+            }
+        }
         if (addr < t->local_cells) {
             *val = t->local_ram[addr];
             return BUS_OK;
@@ -135,7 +201,21 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
         if (addr >= 0x0008 && addr <= 0x000F) return mod_muxer_write(&t->muxer, addr - 0x0008, val);
         if (addr >= 0x0010 && addr <= 0x001F) return mod_alu_write(&t->alu, addr - 0x0010, val);
         if (addr >= 0x0020 && addr <= 0x002F) return mod_timer_write(&t->timer, addr - 0x0020, val);
-        if (addr >= 0x0030 && addr <= 0x003F) return mod_uart_write(addr - 0x0030, val);
+        if (addr >= 0x0030 && addr <= 0x0037) return mod_uart_write(addr - 0x0030, val);
+        if (addr >= 0x0038 && addr <= 0x003F) {
+            switch (addr - 0x0038) {
+                case 0: t->intc.vec = val; return BUS_OK;
+                case 1: t->intc.enable = val; return BUS_OK;
+                case 2: t->intc.pend &= ~val; return BUS_OK; /* write-1-to-clear */
+                case 3: t->intc.period = val; t->intc.counter = 0; return BUS_OK;
+                case 4: t->intc.pend |= val; return BUS_OK;  /* software trigger */
+                case 6:
+                    t->intc.in_irq = 0;
+                    if (val != 0) t->core.regs[0] = val;
+                    return BUS_OK;   /* atomic RP-preserving RETI */
+                default: return BUS_OK;
+            }
+        }
         if (addr < t->local_cells) {
             t->local_ram[addr] = val;
             return BUS_OK;
@@ -173,6 +253,8 @@ static void usage(const char *prog) {
             "  -c <id>:<file>    Load binary into specific core\n"
             "  -B <disk.img>     Attach persistent block device (tile 0x400)\n"
             "  -I <save.img>     Output path for SYS_SAVE_IMG (0x000E)\n"
+            "  -G                Open live SDL2 display window (tile 0x800/0x900)\n"
+            "  --fb-out <f.ppm>  Save rendered framebuffer to PPM on exit\n"
             "  --max-cycles <N>  Stop after N ticks (0 = unlimited)\n"
             "  -d                Dump all cores' registers on halt\n"
             "  -t                Trace instructions\n",
@@ -187,11 +269,12 @@ int main(int argc, char **argv) {
     mayn_word_t shared_cells = 65536;
     mayn_word_t win_size = 65536;
     uint64_t max_cycles = 0;
-    int dump = 0, trace = 0;
+    int dump = 0, trace = 0, gui = 0;
     const char *default_bin = NULL;
     const char *core_bins[MAX_CORES] = {0};
     const char *blk_path = NULL;
     const char *save_img_path = NULL;
+    const char *fb_out_path = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) n_cores = (uint32_t)strtoul(argv[++i], NULL, 0);
@@ -201,6 +284,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) win_size = (mayn_word_t)strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-B") == 0 && i + 1 < argc) blk_path = argv[++i];
         else if (strcmp(argv[i], "-I") == 0 && i + 1 < argc) save_img_path = argv[++i];
+        else if (strcmp(argv[i], "-G") == 0) gui = 1;
+        else if (strcmp(argv[i], "--fb-out") == 0 && i + 1 < argc) fb_out_path = argv[++i];
         else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
             char *spec = argv[++i];
@@ -226,6 +311,11 @@ int main(int argc, char **argv) {
     soc->win_size = win_size;
     soc->save_img_path = save_img_path;
     mod_blk_init(&soc->blk, blk_path);
+    mod_dma_init(&soc->dma);
+    mod_div_init(&soc->div);
+    mod_fpu_init(&soc->fpu);
+    mod_input_init(&soc->input);
+    mod_fb_init(&soc->fb, gui, fb_out_path, &soc->input);
 
     if (mod_sram_init(&soc->shared_sram, shared_cells) != 0) {
         perror("shared_sram");
@@ -262,9 +352,25 @@ int main(int argc, char **argv) {
     uint64_t ticks = 0;
     for (;;) {
         int active = 0;
+        if (gui && (ticks & 4095) == 0) mod_fb_poll(&soc->fb);
+        mod_dma_tick(&soc->dma, &soc->shared_sram);
         for (uint32_t i = 0; i < n_cores; i++) {
-            mod_timer_tick(&soc->tiles[i].timer);
-            if (mayn_core_step(&soc->tiles[i].core)) active = 1;
+            core_tile_t *t = &soc->tiles[i];
+            mod_timer_tick(&t->timer);
+            if (t->intc.period > 0 && !t->core.halted) {
+                if (++t->intc.counter >= t->intc.period) {
+                    t->intc.counter = 0;
+                    t->intc.pend |= 1;
+                }
+            }
+            if (!t->core.halted && t->core.regs[0] != 0 &&
+                !t->intc.in_irq && t->intc.vec != 0 &&
+                (t->intc.pend & t->intc.enable) != 0) {
+                t->intc.saved_ip = t->core.regs[0];
+                t->intc.in_irq = 1;
+                t->core.regs[0] = t->intc.vec;
+            }
+            if (mayn_core_step(&t->core)) active = 1;
         }
         ticks++;
         if (!active) break;
@@ -283,6 +389,7 @@ int main(int argc, char **argv) {
     }
 
     for (uint32_t i = 0; i < n_cores; i++) free(soc->tiles[i].local_ram);
+    mod_fb_close(&soc->fb);
     mod_blk_close(&soc->blk);
     mod_sram_free(&soc->shared_sram);
     free(soc);

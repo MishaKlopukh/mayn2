@@ -26,12 +26,25 @@
 49 CONSTANT UART-RX
 50 CONSTANT UART-STATUS
 
+56 CONSTANT INT-VEC
+57 CONSTANT INT-ENABLE
+58 CONSTANT INT-PEND
+59 CONSTANT INT-PERIOD
+60 CONSTANT INT-TRIGGER
+61 CONSTANT INT-SAVED-IP
+62 CONSTANT INT-RETI
+
 \ --- SoC Tile IDs & Default Window Layout (win_size = 65536 = 0x10000) ---
 65536 CONSTANT WIN-SIZE
   256 CONSTANT TILE-SHRAM       \ 0x100: Shared SRAM
   512 CONSTANT TILE-MBOX0       \ 0x200: Mailbox 0 (Mailbox N = TILE-MBOX0 + N)
   768 CONSTANT TILE-UART        \ 0x300: Shared UART
  1024 CONSTANT TILE-BLK         \ 0x400: Block storage device (256 words/block)
+ 1280 CONSTANT TILE-DMA         \ 0x500: Autonomous Shared-SRAM DMA engine
+ 1536 CONSTANT TILE-DIV         \ 0x600: Hardware integer divider (UDIV/UMOD/SDIV/SMOD)
+ 1792 CONSTANT TILE-FPU         \ 0x700: IEEE-754 single-precision FPU
+ 2048 CONSTANT TILE-FB          \ 0x800: 256x192 24-bit RGB Framebuffer + 2D Blitter
+ 2304 CONSTANT TILE-INPUT       \ 0x900: Keyboard & Mouse HID Event FIFO
 
 \ WIN-ADDR ( win -- addr )  Base address of muxer window 0..7
 : WIN-ADDR ( win -- addr )
@@ -104,3 +117,92 @@
 : BLK-WRITE ( lba blk-addr -- )
     SWAP OVER !                 \ LBA -> +0
     2 SWAP 1+ ! ;               \ CMD=2 (WRITE) -> +1
+
+\ --- Autonomous Shared-SRAM DMA Engine (tile 0x500) ---
+: DMA-WAIT ( dma-addr -- )
+    5 + @ DROP ;
+
+: DMA-COPY ( src-off dst-off len dma-addr -- )
+    >R
+    R@ 2 + !                    \ LEN -> +2
+    R@ 1+ !                     \ DST -> +1
+    R@ !                        \ SRC -> +0
+    1 R@ 3 + !                  \ CMD=1 (COPY) -> +3
+    R> DMA-WAIT ;
+
+: DMA-FILL ( val dst-off len dma-addr -- )
+    >R
+    R@ 2 + !                    \ LEN -> +2
+    R@ 1+ !                     \ DST -> +1
+    R@ !                        \ VAL -> +0
+    2 R@ 3 + !                  \ CMD=2 (FILL) -> +3
+    R> DMA-WAIT ;
+
+\ --- Hardware Divider (tile 0x600) ---
+: HW-UDIV ( a b div-addr -- q ) >R R@ 1+ ! R@ ! R> 4 + @ ;
+: HW-UMOD ( a b div-addr -- r ) >R R@ 1+ ! R@ ! R> 5 + @ ;
+: HW-SDIV ( a b div-addr -- q ) >R R@ 1+ ! R@ ! R> 6 + @ ;
+: HW-SMOD ( a b div-addr -- r ) >R R@ 1+ ! R@ ! R> 7 + @ ;
+
+\ --- IEEE-754 Single-Precision FPU (tile 0x700) ---
+: FPU-ITOF ( n fpu -- f )     >R R@ ! R> 8 + @ ;
+: FPU-FTOI ( f fpu -- n )     >R R@ ! R> 9 + @ ;
+: FPU-ADD  ( fa fb fpu -- f ) >R R@ 1+ ! R@ ! R> 4 + @ ;
+: FPU-SUB  ( fa fb fpu -- f ) >R R@ 1+ ! R@ ! R> 5 + @ ;
+: FPU-MUL  ( fa fb fpu -- f ) >R R@ 1+ ! R@ ! R> 6 + @ ;
+: FPU-DIV  ( fa fb fpu -- f ) >R R@ 1+ ! R@ ! R> 7 + @ ;
+: FPU-FEQ  ( fa fb fpu -- b ) >R R@ 1+ ! R@ ! R> 10 + @ ;
+: FPU-FLT  ( fa fb fpu -- b ) >R R@ 1+ ! R@ ! R> 11 + @ ;
+
+\ --- Framebuffer Display Tile (tile 0x800, 256x192 RGB) ---
+256 CONSTANT FB-W
+192 CONSTANT FB-H
+
+: FB-PRESENT ( fb -- )               1 SWAP 2 + ! ;
+: FB-CLEAR   ( color fb -- )         SWAP OVER 8 + ! 2 SWAP 2 + ! ;
+: FB-PIXEL!  ( color x y fb -- )     >R 256 * + 256 + R> + ! ;
+: FB-PIXEL@  ( x y fb -- color )     >R 256 * + 256 + R> + @ ;
+
+: FB-RECT ( x y w h color fb -- )
+    >R
+    R@ 8 + !    \ color
+    R@ 7 + !    \ h
+    R@ 6 + !    \ w
+    R@ 5 + !    \ y
+    R@ 4 + !    \ x
+    3 R> 2 + ! ;
+
+: FB-TEXT ( c-addr u x y fg bg fb -- )
+    >R
+    R@ 9 + !    \ bg
+    R@ 8 + !    \ fg
+    R@ 5 + !    \ y
+    R@ 4 + !    \ x
+    BEGIN DUP 0> WHILE
+        OVER @ R@ 10 + !
+        4 R@ 2 + !
+        SWAP 1+ SWAP 1-
+    REPEAT
+    2DROP R> DROP ;
+
+\ --- Keyboard & Mouse Input Tile (tile 0x900) ---
+1 CONSTANT EV-KEY-DOWN
+2 CONSTANT EV-KEY-UP
+3 CONSTANT EV-MOUSE-DOWN
+4 CONSTANT EV-MOUSE-UP
+5 CONSTANT EV-MOUSE-MOVE
+6 CONSTANT EV-QUIT
+
+: IN-COUNT  ( in -- n )      @ ;
+: IN-POP    ( in -- ev )     1+ @ ;
+: IN-WAIT   ( in -- ev )     2 + @ ;
+: IN-MX@    ( in -- x )      3 + @ ;
+: IN-MY@    ( in -- y )      4 + @ ;
+: IN-MBTN@  ( in -- mask )   5 + @ ;
+: IN-INJECT ( ev in -- )     6 + ! ;
+
+: EV-TYPE   ( ev -- type )   24 RSHIFT 255 AND ;
+: EV-KEY    ( ev -- key )    65535 AND ;
+: EV-MX     ( ev -- x )      255 AND ;
+: EV-MY     ( ev -- y )      8 RSHIFT 255 AND ;
+: EV-MBTN   ( ev -- btn )    16 RSHIFT 255 AND ;

@@ -1,0 +1,98 @@
+// Example 06: Hardware DMA Engine + Interrupt Controller (INTC)
+// Runs identically on: mayn_soc_emu (64b), mayn32_soc_emu (32b),
+//                      mayn32_mp_rtl (32b Verilator), mayn64_mp_rtl (64b Verilator)!
+//
+// Tests:
+//   1. Map DMA Engine (tile 0x500) onto Window 2 (0x30000)
+//   2. DMA FILL: fill 16 words at SHRAM+0 with 77, wait via DMA_WAIT
+//   3. DMA COPY: copy 16 words from SHRAM+0 to SHRAM+32, verify SHRAM+47 == 77
+//   4. INTC: install irq_handler @ 0x38, enable IRQ bit 1 (0x39), trigger software IRQ (0x3C),
+//            verify handler incremented VAR_IRQS and returned cleanly to saved IP!
+//   5. INTC periodic timer: enable IRQ bit 0 with period=20, spin until 3 timer IRQs fire!
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const SHRAM       0x10000
+.const DMA_BASE    0x30000
+.const TILE_DMA    0x500
+
+.const INT_VEC     0x0038
+.const INT_ENABLE  0x0039
+.const INT_PEND    0x003A
+.const INT_PERIOD  0x003B
+.const INT_TRIG    0x003C
+.const INT_SAVEDIP 0x003D
+.const INT_RETI    0x003E
+
+.org 0x40
+VAR_IRQS: .word 0
+VAR_SAVE_RA: .word 0
+VAR_SAVE_RB: .word 0
+VAR_SAVE_RC: .word 0
+
+main:
+    // --- Part 1: Hardware DMA FILL & COPY ---
+    2        ~> MUX_IDX
+    TILE_DMA ~> MUX_TILE
+    0        ~> MUX_OFFSET
+    1        ~> MUX_CTRL
+
+    // DMA FILL: 16 words at SHRAM offset 0 with 77 ('M')
+    77 ~> DMA_BASE + 0          // SRC/VAL = 77
+    0  ~> DMA_BASE + 1          // DST = 0
+    16 ~> DMA_BASE + 2          // LEN = 16
+    2  ~> DMA_BASE + 3          // CMD = 2 (FILL)
+    #DMA_BASE + 5 ~> RA         // DMA_WAIT (stalls until done)
+
+    // DMA COPY: 16 words from SHRAM+0 to SHRAM+32
+    0  ~> DMA_BASE + 0          // SRC = 0
+    32 ~> DMA_BASE + 1          // DST = 32
+    16 ~> DMA_BASE + 2          // LEN = 16
+    1  ~> DMA_BASE + 3          // CMD = 1 (COPY)
+    #DMA_BASE + 5 ~> RA         // DMA_WAIT
+
+    // Print SHRAM[47] (should be 77 = 'M')
+    PUTC #SHRAM + 47
+
+    // --- Part 2: Software + Periodic Timer Interrupts (INTC) ---
+    0           ~> VAR_IRQS
+    irq_handler ~> INT_VEC
+    3           ~> INT_ENABLE   // Enable bit 0 (Timer) + bit 1 (Software)
+    2           ~> INT_TRIG     // Fire software IRQ (bit 1)!
+
+    // Now enable periodic timer IRQ every 30 cycles and wait until VAR_IRQS >= 4
+    30          ~> INT_PERIOD
+wait_irqs:
+    LT #VAR_IRQS, 4, RC
+    JMP_IF #RC, wait_irqs
+
+    // Disable IRQs and print '0' + VAR_IRQS ('4') + '\n'
+    0 ~> INT_ENABLE
+    0 ~> INT_PERIOD
+    ADD #VAR_IRQS, 48, RA
+    PUTC #RA
+    PUTC '\n'
+    HALT
+
+irq_handler:
+    #RA ~> VAR_SAVE_RA
+    #RB ~> VAR_SAVE_RB
+    #RC ~> VAR_SAVE_RC
+
+    // Increment interrupt counter
+    #VAR_IRQS ~> RA
+    RA+1 ~> VAR_IRQS
+
+    // Clear all pending IRQs (write-1-to-clear)
+    3 ~> INT_PEND
+
+    #VAR_SAVE_RA ~> RA
+    #VAR_SAVE_RB ~> RB
+    #VAR_SAVE_RC ~> RC
+
+    // Clear in_irq and return to hardware-saved IP
+    0 ~> INT_RETI
+    #INT_SAVEDIP ~> IP
