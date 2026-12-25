@@ -9,6 +9,8 @@
 /* -------------------------------------------------------------------------- */
 
 static int g_bits = 64;
+static int g_opt  = 0;
+static int g_verb = 0;
 
 static inline uint32_t bswap32_be(uint32_t v) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -527,6 +529,7 @@ typedef struct {
     int       line;
     char     *scope;
     int64_t   addr;       /* assigned during relaxation */
+    int       dead;       /* 1 if eliminated by optimizer */
     /* For IR_LABEL */
     char     *label;
     /* For IR_WORD, IR_ORG, IR_SPACE */
@@ -538,6 +541,7 @@ typedef struct {
     uint8_t   srs;
     int       auto_size;  /* 1 for ~> / <~ */
     int       swi;        /* 1 = 1-word, 0 = 2-word */
+    int       ip_rel_opt; /* 1 if shortened to IP+delta */
     char     *dst_expr;
     char     *src_expr;
     int64_t   dst_val;
@@ -910,6 +914,293 @@ static void process_source(const char *src, const char *file, int base_line, int
 }
 
 /* -------------------------------------------------------------------------- */
+/* Optimizing Assembler Passes (-O)                                           */
+/* -------------------------------------------------------------------------- */
+
+static int g_stat_nop = 0, g_stat_fold = 0, g_stat_pushpop = 0;
+static int g_stat_alu = 0, g_stat_dead = 0, g_stat_jnext = 0, g_stat_iprel = 0;
+static int g_stat_fwd = 0, g_stat_regadd = 0, g_stat_jthread = 0;
+
+static int try_eval_const(const char *expr, const IRItem *it, int64_t *out_val) {
+    int ud = 0;
+    int64_t v = eval_expr(expr, it->file, it->line, 0, it->scope, 1, &ud);
+    if (ud) return 0;
+    if (strchr(expr, '$')) return 0;
+    *out_val = v;
+    return 1;
+}
+
+static int is_reg_id(int64_t v) { return v >= 1 && v <= 6; }
+
+static int instr_reads_reg(const IRItem *it, int r) {
+    uint8_t sel = (uint8_t)((~r) & 7);
+    if (it->srs == sel || it->drs == sel) return 1;
+    int64_t sv = 0;
+    if (it->lit && it->srs == 0 && try_eval_const(it->src_expr, it, &sv)) {
+        if (sv == r) return 1;
+        if (sv == 7 && (r == 4 || r == 5 || r == 6)) return 1; /* SW reads RA,RB,RC */
+    }
+    return 0;
+}
+
+static size_t next_live(size_t i) {
+    for (size_t k = i + 1; k < g_ir_count; k++) {
+        if (!g_ir[k].dead) return k;
+    }
+    return g_ir_count;
+}
+
+/* Prove register r (4..6) is dead after index `after_idx` within current basic block */
+static int reg_is_dead_after(size_t after_idx, int r) {
+    for (size_t k = next_live(after_idx); k < g_ir_count; k = next_live(k)) {
+        IRItem *it = &g_ir[k];
+        if (it->kind != IR_INSTR) return 0; /* label/org/word ends basic block */
+        if (instr_reads_reg(it, r)) return 0;
+        int64_t dv = 0;
+        if (it->drs == 0 && try_eval_const(it->dst_expr, it, &dv)) {
+            if (dv == r) return 1; /* overwritten before any read! */
+            if (dv == 0) return 0; /* branch/call ends basic block */
+        }
+    }
+    return 0;
+}
+
+/* Resolve label name with item's scope */
+static char *resolve_item_label(const char *raw, const char *scope) {
+    if (raw[0] == '.' && scope && scope[0]) {
+        size_t n = strlen(scope) + strlen(raw) + 1;
+        char *full = malloc(n);
+        snprintf(full, n, "%s%s", scope, raw);
+        return full;
+    }
+    return xstrdup(raw);
+}
+
+/* Jump-threading: if label L1 is immediately followed by an unconditional `L2 ~> IP`
+ * (NOT a CALL, which would have a live instruction immediately following it!), return L2 */
+static const char *find_jump_thread_target(const char *label_name) {
+    for (size_t i = 0; i < g_ir_count; i++) {
+        if (g_ir[i].dead || g_ir[i].kind != IR_LABEL) continue;
+        if (strcmp(g_ir[i].label, label_name) != 0) continue;
+        size_t j = next_live(i);
+        if (j >= g_ir_count || g_ir[j].kind != IR_INSTR) return NULL;
+        size_t after = next_live(j);
+        if (after < g_ir_count && g_ir[after].kind == IR_INSTR) return NULL; /* CALL, not JMP! */
+        IRItem *jmp = &g_ir[j];
+        int64_t dv = 0;
+        if (jmp->lit == 0 && jmp->drs == 0 && jmp->srs == 0 &&
+            try_eval_const(jmp->dst_expr, jmp, &dv) && dv == 0 &&
+            jmp->src_expr[0] != '.' &&
+            (isalpha((unsigned char)jmp->src_expr[0]) || jmp->src_expr[0] == '_')) {
+            if (strcmp(jmp->src_expr, label_name) != 0) return jmp->src_expr;
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+static void optimize_ir(void) {
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+
+        /* Track ALU_A (16) and ALU_B (17) known constant literals per basic block */
+        int     alu_a_valid = 0, alu_b_valid = 0;
+        int64_t alu_a_val = 0,   alu_b_val = 0;
+
+        for (size_t i = 0; i < g_ir_count; i++) {
+            IRItem *it = &g_ir[i];
+            if (it->dead) continue;
+            if (it->kind != IR_INSTR) {
+                alu_a_valid = alu_b_valid = 0;
+                continue;
+            }
+
+            int64_t dv = 0, sv = 0;
+            int has_d = try_eval_const(it->dst_expr, it, &dv);
+            int has_s = try_eval_const(it->src_expr, it, &sv);
+
+            /* Pass 1: Self-move (#r ~> r) and zero-offset (r+0 ~> r) elimination */
+            if (it->drs == 0 && has_d && is_reg_id(dv)) {
+                if (it->lit == 1 && it->srs == 0 && has_s && sv == dv) {
+                    it->dead = 1; g_stat_nop++; changed = 1; continue;
+                }
+                if (it->lit == 0 && it->srs == (uint8_t)((~dv) & 7) && has_s && sv == 0) {
+                    it->dead = 1; g_stat_nop++; changed = 1; continue;
+                }
+            }
+
+            /* Pass 4 (-O2 only): Redundant constant load into ALU_A (16) or ALU_B (17) */
+            if (g_opt >= 2) {
+                if (it->drs == 0 && has_d && (dv == 16 || dv == 17)) {
+                    if (it->lit == 0 && it->srs == 0 && has_s) {
+                        if (dv == 16 && alu_a_valid && alu_a_val == sv) {
+                            it->dead = 1; g_stat_alu++; changed = 1; continue;
+                        }
+                        if (dv == 17 && alu_b_valid && alu_b_val == sv) {
+                            it->dead = 1; g_stat_alu++; changed = 1; continue;
+                        }
+                        if (dv == 16) { alu_a_valid = 1; alu_a_val = sv; }
+                        else          { alu_b_valid = 1; alu_b_val = sv; }
+                    } else {
+                        if (dv == 16) alu_a_valid = 0;
+                        else          alu_b_valid = 0;
+                    }
+                } else if (it->drs == 0 && has_d && dv == 0) {
+                    alu_a_valid = alu_b_valid = 0;
+                } else if (it->drs != 0 && it->drs != ((~2) & 7) && it->drs != ((~3) & 7)) {
+                    alu_a_valid = alu_b_valid = 0;
+                }
+            }
+
+            /* Pass 6a: Jump to immediately following label (skip if target reads RP!) */
+            if (it->lit == 0 && it->drs == 0 && it->srs == 0 && has_d && dv == 0) {
+                size_t j = next_live(i);
+                if (j < g_ir_count && g_ir[j].kind == IR_LABEL) {
+                    size_t after = next_live(j);
+                    int reads_rp = (after < g_ir_count && g_ir[after].kind == IR_INSTR &&
+                                    instr_reads_reg(&g_ir[after], 1));
+                    if (!reads_rp) {
+                        char *tgt = NULL;
+                        if (it->src_expr[0] == '.' && it->scope && it->scope[0]) {
+                            size_t n = strlen(it->scope) + strlen(it->src_expr) + 1;
+                            tgt = malloc(n);
+                            snprintf(tgt, n, "%s%s", it->scope, it->src_expr);
+                        } else {
+                            tgt = xstrdup(it->src_expr);
+                        }
+                        int match = (strcmp(tgt, g_ir[j].label) == 0);
+                        free(tgt);
+                        if (match) {
+                            it->dead = 1; g_stat_jnext++; changed = 1; continue;
+                        }
+                    }
+                }
+            }
+
+            /* Pass 6c: Jump-threading (L1 ~> IP/RA/RB where L1: JMP L2  ==>  L2 ~> IP/RA/RB) */
+            if (it->lit == 0 && it->drs == 0 && it->srs == 0 && has_d && (dv == 0 || dv == 4 || dv == 5) &&
+                (isalpha((unsigned char)it->src_expr[0]) || it->src_expr[0] == '_')) {
+                char *lbl = resolve_item_label(it->src_expr, it->scope);
+                const char *th = find_jump_thread_target(lbl);
+                if (th && strcmp(th, lbl) != 0) {
+                    free(it->src_expr);
+                    it->src_expr = xstrdup(th);
+                    g_stat_jthread++; changed = 1;
+                    free(lbl);
+                    continue;
+                }
+                free(lbl);
+            }
+
+            /* Lookahead passes within the same basic block */
+            size_t j = next_live(i);
+            if (j >= g_ir_count || g_ir[j].kind != IR_INSTR) continue;
+            IRItem *nx = &g_ir[j];
+            int64_t ndv = 0, nsv = 0;
+            int nhas_d = try_eval_const(nx->dst_expr, nx, &ndv);
+            int nhas_s = try_eval_const(nx->src_expr, nx, &nsv);
+
+            /* Pass 2: Register offset folding: r+a ~> r ; r+b ~> r  ==>  r+(a+b) ~> r */
+            if (it->lit == 0 && it->drs == 0 && has_d && is_reg_id(dv) &&
+                it->srs == (uint8_t)((~dv) & 7) && has_s &&
+                nx->lit == 0 && nx->drs == 0 && nhas_d && ndv == dv &&
+                nx->srs == (uint8_t)((~dv) & 7) && nhas_s) {
+                int src_bits = (g_bits == 32) ? 12 : 32;
+                int64_t sum = sv + nsv;
+                if (sum == 0 || it->auto_size || !it->swi || fits_signed(sum, src_bits)) {
+                    if (sum == 0) {
+                        it->dead = 1; nx->dead = 1;
+                    } else {
+                        char buf[32];
+                        snprintf(buf, sizeof(buf), "%lld", (long long)sum);
+                        free(it->src_expr);
+                        it->src_expr = xstrdup(buf);
+                        nx->dead = 1;
+                    }
+                    g_stat_fold++; changed = 1; continue;
+                }
+            }
+
+            /* Pass 5: Dead register write (r overwritten immediately without being read) */
+            if (it->drs == 0 && has_d && is_reg_id(dv) &&
+                (!it->lit || (it->srs == 0 && has_s && sv < 8)) &&
+                nx->drs == 0 && nhas_d && ndv == dv && !instr_reads_reg(nx, (int)dv)) {
+                it->dead = 1; g_stat_dead++; changed = 1; continue;
+            }
+
+            /* Pass 5b: Dead-register copy forwarding: X ~> r ; #r ~> Y (r dead after) ==> X ~> Y */
+            if (it->drs == 0 && has_d && dv >= 4 && dv <= 6 &&
+                nx->lit == 1 && nx->srs == 0 && nhas_s && nsv == dv &&
+                nx->drs != (uint8_t)((~dv) & 7) &&
+                !(nx->drs == 0 && nhas_d && ndv == dv) &&
+                reg_is_dead_after(j, (int)dv)) {
+                it->drs = nx->drs;
+                free(it->dst_expr);
+                it->dst_expr = xstrdup(nx->dst_expr);
+                if (!nx->swi) it->swi = 0;
+                if (nx->auto_size) it->auto_size = 1;
+                nx->dead = 1;
+                g_stat_fwd++; changed = 1; continue;
+            }
+
+            /* Pass 4b (-O2): #r ~> ALU_A ; C ~> ALU_B ; #ALU_ADD/SUB ~> Y  ==>  r +/- C ~> Y */
+            if (g_opt >= 2 && it->lit == 1 && it->drs == 0 && it->srs == 0 &&
+                has_d && dv == 16 && has_s && is_reg_id(sv) &&
+                nx->lit == 0 && nx->drs == 0 && nx->srs == 0 && nhas_d && ndv == 17 && nhas_s) {
+                size_t k = next_live(j);
+                if (k < g_ir_count && g_ir[k].kind == IR_INSTR) {
+                    IRItem *i2 = &g_ir[k];
+                    int64_t s2 = 0;
+                    if (i2->lit == 1 && i2->srs == 0 && try_eval_const(i2->src_expr, i2, &s2) &&
+                        (s2 == 20 || s2 == 21)) {
+                        int64_t off = (s2 == 20) ? nsv : -nsv;
+                        int src_bits = (g_bits == 32) ? 12 : 32;
+                        if (i2->auto_size || !i2->swi || fits_signed(off, src_bits)) {
+                            char buf[32];
+                            snprintf(buf, sizeof(buf), "%lld", (long long)off);
+                            i2->lit = 0;
+                            i2->srs = (uint8_t)((~sv) & 7);
+                            free(i2->src_expr);
+                            i2->src_expr = xstrdup(buf);
+                            it->dead = 1; nx->dead = 1;
+                            g_stat_regadd++; changed = 1; continue;
+                        }
+                    }
+                }
+            }
+
+            /* Pass 3: PUSH X ; POP Y  ==>  X ~> Y */
+            if (it->lit == 0 && it->drs == 0 && has_d && dv == 2 &&
+                it->srs == (uint8_t)((~2) & 7) && has_s && sv == -1) {
+                size_t k = next_live(j);
+                size_t l = (k < g_ir_count) ? next_live(k) : g_ir_count;
+                if (k < g_ir_count && l < g_ir_count &&
+                    g_ir[k].kind == IR_INSTR && g_ir[l].kind == IR_INSTR) {
+                    IRItem *i1 = nx, *i2 = &g_ir[k], *i3 = &g_ir[l];
+                    int64_t d1 = 0, s2 = 0, d3 = 0, s3 = 0;
+                    if (i1->drs == (uint8_t)((~2) & 7) && try_eval_const(i1->dst_expr, i1, &d1) && d1 == 0 &&
+                        !instr_reads_reg(i1, 2) &&
+                        i2->lit == 1 && i2->srs == (uint8_t)((~2) & 7) && try_eval_const(i2->src_expr, i2, &s2) && s2 == 0 &&
+                        !(i2->drs == 0 && try_eval_const(i2->dst_expr, i2, &d3) && d3 == 2) &&
+                        i2->drs != (uint8_t)((~2) & 7) &&
+                        i3->lit == 0 && i3->drs == 0 && try_eval_const(i3->dst_expr, i3, &d3) && d3 == 2 &&
+                        i3->srs == (uint8_t)((~2) & 7) && try_eval_const(i3->src_expr, i3, &s3) && s3 == 1) {
+                        i1->drs = i2->drs;
+                        free(i1->dst_expr);
+                        i1->dst_expr = xstrdup(i2->dst_expr);
+                        if (!i2->swi) i1->swi = 0;
+                        if (i2->auto_size) i1->auto_size = 1;
+                        it->dead = 1; i2->dead = 1; i3->dead = 1;
+                        g_stat_pushpop++; changed = 1; continue;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Relaxation & Code Emission                                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -923,6 +1214,31 @@ static void emit_cell(FILE *out, uint64_t cell) {
     }
 }
 
+static int is_pure_label_ref(const IRItem *it) {
+    const char *s = skip_ws(it->src_expr);
+    if (!isalpha((unsigned char)*s) && *s != '_' && *s != '.') return 0;
+    const char *p = s;
+    while (is_ident_char(*p)) p++;
+    p = skip_ws(p);
+    if (*p != '\0') return 0;
+    char *raw = xstrndup(s, (size_t)(p - s));
+    rtrim(raw);
+    char *full = NULL;
+    if (raw[0] == '.' && it->scope && it->scope[0]) {
+        size_t n = strlen(it->scope) + strlen(raw) + 1;
+        full = malloc(n);
+        snprintf(full, n, "%s%s", it->scope, raw);
+    } else {
+        full = xstrdup(raw);
+    }
+    Symbol *sym = sym_find(full);
+    if (!sym) sym = sym_find(raw);
+    int res = (sym && sym->is_label);
+    free(raw);
+    free(full);
+    return res;
+}
+
 static void relax(void) {
     int dst_bits = (g_bits == 32) ? 12 : 24;
     int src_bits = (g_bits == 32) ? 12 : 32;
@@ -933,6 +1249,7 @@ static void relax(void) {
 
         for (size_t i = 0; i < g_ir_count; i++) {
             IRItem *it = &g_ir[i];
+            if (it->dead) continue;
             it->addr = addr;
 
             switch (it->kind) {
@@ -966,9 +1283,28 @@ static void relax(void) {
                         int ud = 0, us = 0;
                         int64_t dv = eval_expr(it->dst_expr, it->file, it->line, addr, it->scope, 1, &ud);
                         int64_t sv = eval_expr(it->src_expr, it->file, it->line, addr, it->scope, 1, &us);
-                        if (!ud && !us && (!fits_signed(dv, dst_bits) || !fits_signed(sv, src_bits))) {
-                            it->swi = 0;
-                            changed = 1;
+                        if (!ud && !us) {
+                            if (it->ip_rel_opt) {
+                                int64_t delta = sv - addr;
+                                if (!fits_signed(dv, dst_bits) || !fits_signed(delta, src_bits)) {
+                                    it->ip_rel_opt = 0;
+                                    it->srs = 0;
+                                    it->swi = 0;
+                                    changed = 1;
+                                }
+                            } else if (!fits_signed(dv, dst_bits) || !fits_signed(sv, src_bits)) {
+                                int64_t delta = sv - addr;
+                                if (g_opt && it->lit == 0 && it->srs == 0 &&
+                                    fits_signed(dv, dst_bits) && fits_signed(delta, src_bits) &&
+                                    is_pure_label_ref(it)) {
+                                    it->ip_rel_opt = 1;
+                                    it->srs = 7; /* (~0)&7 = IP-relative */
+                                    g_stat_iprel++;
+                                } else {
+                                    it->swi = 0;
+                                    changed = 1;
+                                }
+                            }
                         }
                     }
                     addr += it->swi ? 1 : 2;
@@ -982,11 +1318,15 @@ static void relax(void) {
     /* Final resolution pass (no undefined symbols allowed) */
     for (size_t i = 0; i < g_ir_count; i++) {
         IRItem *it = &g_ir[i];
+        if (it->dead) continue;
         if (it->kind == IR_WORD) {
             it->val = eval_expr(it->expr, it->file, it->line, it->addr, it->scope, 0, NULL);
         } else if (it->kind == IR_INSTR) {
             it->dst_val = eval_expr(it->dst_expr, it->file, it->line, it->addr, it->scope, 0, NULL);
             it->src_val = eval_expr(it->src_expr, it->file, it->line, it->addr, it->scope, 0, NULL);
+            if (it->ip_rel_opt) {
+                it->src_val -= it->addr;
+            }
             if (it->swi) {
                 if (!fits_signed(it->dst_val, dst_bits)) {
                     fail_at(it->file, it->line, "destination operand overflows single-word instruction (use => / <= or ~> / <~)");
@@ -1003,6 +1343,7 @@ static void emit_all(FILE *out) {
     int64_t addr = 0;
     for (size_t i = 0; i < g_ir_count; i++) {
         IRItem *it = &g_ir[i];
+        if (it->dead) continue;
         switch (it->kind) {
             case IR_LABEL:
                 break;
@@ -1070,12 +1411,20 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-32") == 0) {
             g_bits = 32;
+        } else if (strcmp(argv[i], "-O") == 0 || strcmp(argv[i], "-O1") == 0) {
+            g_opt = 1;
+        } else if (strcmp(argv[i], "-O2") == 0) {
+            g_opt = 2;
+        } else if (strcmp(argv[i], "-O0") == 0) {
+            g_opt = 0;
+        } else if (strcmp(argv[i], "-v") == 0) {
+            g_verb = 1;
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             out_path = argv[++i];
         } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
             sym_path = argv[++i];
         } else if (argv[i][0] == '-') {
-            fprintf(stderr, "Usage: %s [-32] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
+            fprintf(stderr, "Usage: %s [-32] [-O|-O0] [-v] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
             return 1;
         } else {
             in_path = argv[i];
@@ -1083,7 +1432,7 @@ int main(int argc, char **argv) {
     }
 
     if (!in_path) {
-        fprintf(stderr, "Usage: %s [-32] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
+        fprintf(stderr, "Usage: %s [-32] [-O|-O0] [-v] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
         return 1;
     }
 
@@ -1093,7 +1442,14 @@ int main(int argc, char **argv) {
     process_source(src, in_path, 1, 0);
     free(src);
 
+    if (g_opt) optimize_ir();
+
     relax();
+
+    if (g_verb) {
+        fprintf(stderr, "mayn_as -O%d stats: nop=%d fold=%d pushpop=%d alu_cse=%d regadd=%d fwd=%d dead=%d jnext=%d jthread=%d iprel=%d\n",
+                g_opt, g_stat_nop, g_stat_fold, g_stat_pushpop, g_stat_alu, g_stat_regadd, g_stat_fwd, g_stat_dead, g_stat_jnext, g_stat_jthread, g_stat_iprel);
+    }
 
     FILE *fout = fopen(out_path, "wb");
     if (!fout) { perror("fopen"); return 1; }

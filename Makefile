@@ -14,7 +14,7 @@ SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/
 
 BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc
 
-.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc
+.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos
 
 all: $(BINS)
 
@@ -195,6 +195,33 @@ test-cc: all rtl-mp
 	$(BUILD)/mayn_as -32 -o $(BUILD)/c02_32.bin $(BUILD)/c02.masm
 	$(BUILD)/mayn_soc_emu -n 1 --fb-out $(BUILD)/mandelbrot64.ppm $(BUILD)/c02_64.bin
 	$(BUILD)/mayn32_soc_emu -n 1 --fb-out $(BUILD)/mandelbrot32.ppm $(BUILD)/c02_32.bin
+	@echo "--- MAYN-CC Full-C Features (structs, switch, #include, enum, ?:, ++, sizeof) ---"
+	$(BUILD)/mayn_cc -o $(BUILD)/c03.masm examples/c/03_full_c.c
+	$(BUILD)/mayn_as -O2 -o $(BUILD)/c03_64.bin $(BUILD)/c03.masm
+	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/c03_32.bin $(BUILD)/c03.masm
+	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/c03_64.bin
+	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/c03_32.bin
+	$(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/c03_32.bin
+	$(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/c03_64.bin
+
+cos: all
+	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
+	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/mayncos.c
+	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos.masm
+	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos.masm
+
+test-cos: cos rtl-mp
+	@echo "--- MAYN-C-OS (64b, 4-core C Emulator + GUI Dashboard) ---"
+	@printf 'info\nwrite notes.txt C-OS on MAYN!\nls\ncat notes.txt\nrun\nps\nsmp mul 6 7\nsmp add 100 23\ndma\ncalc 1000 / 23\ngui\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 --fb-out $(BUILD)/cos_dash64.ppm -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@echo "--- MAYN-C-OS (32b, 4-core C Emulator) ---"
+	@printf 'info\nwrite notes.txt C-OS on MAYN!\nls\ncat notes.txt\nrun\nps\nsmp mul 6 7\ndma\ncalc 1000 / 23\ngui\nhalt\n' | $(BUILD)/mayn32_soc_emu -n 4 -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@echo "--- MAYN-C-OS on 4-Core Sync-BRAM Verilator RTL (32b & 64b) ---"
+	@printf 'info\nwrite rtl.txt Running on silicon!\nls\ncat rtl.txt\nrun\nsmp mul 6 7\ndma\nhalt\n' | $(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@printf 'info\nwrite rtl.txt Running on silicon!\nls\ncat rtl.txt\nrun\nsmp mul 6 7\ndma\nhalt\n' | $(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+
+run-cos: cos
+	$(BUILD)/mayn_soc_emu -n 4 -G -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 
 clean:
 	rm -rf $(BUILD)
