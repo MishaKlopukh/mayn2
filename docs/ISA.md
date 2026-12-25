@@ -14,17 +14,20 @@
 ## Instruction Format (big endian)
 
 128-bit double-word:
+```
 ┌──────┬─────┬─────┬─────┬────────┐┌────────┐
 │ SWI  │ DRS │ SRS │ LIT │ DST    ││ SRC    │
 │ 1b'0 │ 3b  │ 3b  │ 1b  │  56b   ││  64b   │
 └──────┴─────┴─────┴─────┴────────┘└────────┘
+```
 
 64-bit single-word:
+```
 ┌──────┬─────┬─────┬─────┬────────┬────────┐
 │ SWI  │ DRS │ SRS │ LIT │ DST    │ SRC    │
 │ 1b'1 │ 3b  │ 3b  │ 1b  │  24b   │  32b   │
 └──────┴─────┴─────┴─────┴────────┴────────┘
-
+```
 ## Semantics
 
 - SWI: Single Word Instruction
