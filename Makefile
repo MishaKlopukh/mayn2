@@ -53,7 +53,7 @@ boot-hex: $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/bin2hex
 	$(BUILD)/mayn_as -32 -o $(BUILD)/boot_sd32.bin os/boot_sd.masm
 	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
 	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
-	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/mayncos.c
+	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/c/mayncos.c
 	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos.masm
 	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos.masm
 	$(BUILD)/bin2hex -64 $(BUILD)/boot_sd64.bin $(BUILD)/boot_sd64.hex
@@ -117,8 +117,8 @@ test-forth-soc: all forth
 os-image: all forth
 	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
 	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
-	@printf 'SAVE-IMAGE BYE\n' | cat $(FORTH64_SRCS) forth/soc.fth os/maynos.fth - | $(BUILD)/mayn_soc_emu -n 1 -I $(BUILD)/maynos64.img $(BUILD)/forth64.bin
-	@printf 'SAVE-IMAGE BYE\n' | cat $(FORTH32_SRCS) forth/soc.fth os/maynos.fth - | $(BUILD)/mayn32_soc_emu -n 1 -I $(BUILD)/maynos32.img $(BUILD)/forth32.bin
+	@printf 'SAVE-IMAGE BYE\n' | cat $(FORTH64_SRCS) forth/soc.fth os/forth/maynos.fth - | $(BUILD)/mayn_soc_emu -n 1 -I $(BUILD)/maynos64.img $(BUILD)/forth64.bin
+	@printf 'SAVE-IMAGE BYE\n' | cat $(FORTH32_SRCS) forth/soc.fth os/forth/maynos.fth - | $(BUILD)/mayn32_soc_emu -n 1 -I $(BUILD)/maynos32.img $(BUILD)/forth32.bin
 
 test-nc: all forth
 	@echo "--- MAYN-Forth Native Compiler (64b) ---"
@@ -129,10 +129,10 @@ test-nc: all forth
 test-os: os-image
 	@rm -f $(BUILD)/disk64.img $(BUILD)/disk32.img
 	@echo "--- MAYN-OS Instant-Boot Multi-Core + Persistent Disk (64b, 4 cores) ---"
-	@cat os/test_os.fth | $(BUILD)/mayn_soc_emu -n 4 -s 65535 -B $(BUILD)/disk64.img -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@cat os/forth/test_os.fth | $(BUILD)/mayn_soc_emu -n 4 -s 65535 -B $(BUILD)/disk64.img -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 	@printf 'OS-BOOT ." Persisted: " 0 DISK-READ-STR TYPE CR SMP-SHUTDOWN BYE\n' | $(BUILD)/mayn_soc_emu -n 4 -s 65535 -B $(BUILD)/disk64.img -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 	@echo "--- MAYN-OS Instant-Boot Multi-Core + Persistent Disk (32b, 4 cores) ---"
-	@cat os/test_os.fth | $(BUILD)/mayn32_soc_emu -n 4 -s 65535 -B $(BUILD)/disk32.img -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@cat os/forth/test_os.fth | $(BUILD)/mayn32_soc_emu -n 4 -s 65535 -B $(BUILD)/disk32.img -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
 	@printf 'OS-BOOT ." Persisted: " 0 DISK-READ-STR TYPE CR SMP-SHUTDOWN BYE\n' | $(BUILD)/mayn32_soc_emu -n 4 -s 65535 -B $(BUILD)/disk32.img -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
 
 test-asm: all forth
@@ -198,11 +198,11 @@ test-div-fpu: all rtl-mp
 
 test-gui: os-image
 	@echo "--- MAYN-GUI Display & Input Automated Test (64b & 32b) ---"
-	@printf 'OS-BOOT GUI-TEST SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/gui_demo.fth - | $(BUILD)/mayn_soc_emu -n 2 --fb-out $(BUILD)/gui_test64.ppm -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin
-	@printf 'OS-BOOT GUI-TEST SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/gui_demo.fth - | $(BUILD)/mayn32_soc_emu -n 2 --fb-out $(BUILD)/gui_test32.ppm -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin
+	@printf 'OS-BOOT GUI-TEST SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/forth/gui_demo.fth - | $(BUILD)/mayn_soc_emu -n 2 --fb-out $(BUILD)/gui_test64.ppm -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin
+	@printf 'OS-BOOT GUI-TEST SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/forth/gui_demo.fth - | $(BUILD)/mayn32_soc_emu -n 2 --fb-out $(BUILD)/gui_test32.ppm -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin
 
 run-gui: os-image
-	@printf 'OS-BOOT GUI-RUN SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/gui_demo.fth - | $(BUILD)/mayn_soc_emu -n 2 -G -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin
+	@printf 'OS-BOOT GUI-RUN SMP-SHUTDOWN BYE\n' | cat forth/gui.fth os/forth/gui_demo.fth - | $(BUILD)/mayn_soc_emu -n 2 -G -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin
 
 test-cc: all rtl-mp
 	@echo "--- MAYN-CC C Suite (64b, 32b, and 32b/64b Verilator RTL) ---"
@@ -231,21 +231,21 @@ test-cc: all rtl-mp
 cos: all
 	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
 	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
-	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/mayncos.c
+	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/c/mayncos.c
 	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos.masm
 	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos.masm
 
 test-cos: cos rtl-mp
 	@rm -f $(BUILD)/cos_disk64.img $(BUILD)/cos_disk32.img
-	@echo "--- MAYN-C-OS v0.2 (64b, 4-core + On-Chip C JIT + Disk + GUI) ---"
-	@printf 'info\nmem\ncc sum.c\nwrite fact.c int main() { int f = 1; int n = 6; while (n > 1) { f = f * n; n = n - 1; } return f; }\ncc fact.c\ndisksave\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\ngui\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 -B $(BUILD)/cos_disk64.img --fb-out $(BUILD)/cos_dash64.ppm -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
-	@echo "--- MAYN-C-OS v0.2 Reboot Persistence (64b) ---"
-	@printf 'diskload\nls\ncc fact.c\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 -B $(BUILD)/cos_disk64.img -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
-	@echo "--- MAYN-C-OS v0.2 (32b, 4-core + On-Chip C JIT) ---"
-	@printf 'info\nmem\ncc sum.c\nwrite fact.c int main() { int f = 1; int n = 6; while (n > 1) { f = f * n; n = n - 1; } return f; }\ncc fact.c\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn32_soc_emu -n 4 -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
-	@echo "--- MAYN-C-OS v0.2 + On-Chip C JIT on 4-Core Verilator RTL (32b & 64b) ---"
-	@printf 'info\nmem\ncc sum.c\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
-	@printf 'info\nmem\ncc sum.c\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@echo "--- MAYN-C-OS v0.3 (64b, 4-core + Preemptive Kernel + AOT C Compiler + Disk + GUI) ---"
+	@printf 'info\nmem\npreempt\nps\ncc sum.c sum\nexec sum\nwrite fact.c int main() { int f = 1; int n = 6; while (n > 1) { f = f * n; n = n - 1; } return f; }\ncc fact.c fact\nexec fact\ndisksave\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\ngui\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 -B $(BUILD)/cos_disk64.img --fb-out $(BUILD)/cos_dash64.ppm -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@echo "--- MAYN-C-OS v0.3 Reboot Persistence (64b, load & exec saved AOT binary) ---"
+	@printf 'diskload\nls\nexec fact\nhalt\n' | $(BUILD)/mayn_soc_emu -n 4 -B $(BUILD)/cos_disk64.img -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+	@echo "--- MAYN-C-OS v0.3 (32b, 4-core + Preemptive Kernel + AOT C Compiler) ---"
+	@printf 'info\nmem\npreempt\ncc sum.c sum\nexec sum\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn32_soc_emu -n 4 -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@echo "--- MAYN-C-OS v0.3 on 4-Core Verilator RTL (32b & 64b) ---"
+	@printf 'info\npreempt\ncc sum.c sum\nexec sum\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/mayncos32.bin -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@printf 'info\npreempt\ncc sum.c sum\nexec sum\nsmp mul 6 7\ndma\ndiv 1000 23\nfpu\nhalt\n' | $(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 
 run-cos: cos
 	$(BUILD)/mayn_soc_emu -n 4 -G -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin

@@ -1,6 +1,6 @@
 # MAYN Programmer & User Guide
 
-This guide covers writing software for MAYN across all four programming layers: **Assembly (`mayn_as`)**, **Extended C (`mayn_cc`)**, **Forth-2012 & MAYN-OS (`forth/`, `os/maynos.fth`)**, and **MAYN-C-OS with its on-chip self-hosting C JIT (`os/mayncos.c`)**.
+This guide covers writing software for MAYN across all four programming layers: **Assembly (`mayn_as`)**, **Extended C (`mayn_cc`)**, **Forth-2012 & MAYN-OS (`forth/`, `os/forth/maynos.fth`)**, and **MAYN-C-OS with its on-chip self-hosting C JIT (`os/c/mayncos.c`)**.
 
 ---
 
@@ -59,7 +59,8 @@ main:
 - Constant-offset lvalue folding (`try_const_lval`) & assembly peephole pass
 - Combined with `mayn_as -O2`, delivers **~4.4× speedup** on compute benchmarks (e.g., `examples/c/02_mandelbrot.c`: 21.77M cycles vs. 95.43M naive).
 
-### Standard Library Header (`std/mayn.h`)
+- **Standard Library (`std/`):** `std/mayn.h` (MMIO, Muxer, SMP, DMA, DIV, FPU, Core Control), `std/string.h`, `std/math.h`, `std/gfx.h`.
+- **Inline Assembly & Function Addresses:** `asm("...")` emits raw MAYN assembly instructions directly into the output stream (enabling native ISRs and low-level hardware control in C), and `fn_addr(fn)` / `&fn` evaluates to the function's native code address for `proc_spawn()` or `call_addr()`.
 Include `std/mayn.h` for zero-overhead hardware access:
 - **Console:** `putc`, `getc`, `puts`, `putnum`, `puthex`
 - **Muxer & Multi-Core:** `mux_map(win, tile, offset)`, `core_id()`, `core_count()`, `shram_lock()` / `shram_unlock()`
@@ -106,11 +107,11 @@ Every core has a local Interrupt Controller at `0x0038..0x003F`:
    - *(Tip: if your ISR does not save `ALU_A`/`ALU_B`, assemble the interrupted program with `mayn_as -O1` so `alu_cse` does not assume ALU operands persist across interrupts.)*
 4. **Atomic Return (`INT_RETI`, `0x3E`):**
    - Writing a **non-zero** address `target_ip` to `INT_RETI` atomically clears `in_irq = 0` **and** sets `IP = target_ip` **without clobbering `RP`**!
-   - This is what makes preemptive multitasking (`os/maynos.fth`) safe even if a task is preempted right after a `CALL` while holding a live return address in `RP`.
+   - This is what makes preemptive multitasking (`os/forth/maynos.fth`) safe even if a task is preempted right after a `CALL` while holding a live return address in `RP`.
 
 ---
 
-## 4. MAYN-Forth 2012 & MAYN-OS (`forth/`, `os/maynos.fth`)
+## 4. MAYN-Forth 2012 & MAYN-OS (`forth/`, `os/forth/maynos.fth`)
 
 MAYN-Forth is a **unified 32-bit and 64-bit self-bootstrapping Forth-2012 system**.
 
@@ -123,34 +124,40 @@ MAYN-Forth is a **unified 32-bit and 64-bit self-bootstrapping Forth-2012 system
 6. `forth/nc.fth` — Native code compiler (`NC:` compiles Forth definitions straight to MAYN machine code).
 7. `forth/gui.fth` — Window/widget library for the 256×192 framebuffer.
 
-### MAYN-OS (`os/maynos.fth`)
+### MAYN-OS (`os/forth/maynos.fth`)
 Built directly on MAYN-Forth:
 - **Preemptive Multitasking:** Hardware timer IRQ (`INT_PERIOD`) + atomic RP-preserving `INT_RETI` context switch (`PREEMPT-ON`, `PREEMPT-OFF`, `IRQ-TICKS@`).
 - **Multi-Core SMP:** `SMP-EXEC` dispatches Forth/native code to worker cores (`1..N-1`) running `os/worker.masm` and collects results via hardware mailboxes.
 - **Persistent Block Disk:** `DISK-WRITE-STR`, `DISK-READ-STR` backed by `-B disk.img`.
 - **Instant-Boot Images:** `SAVE-IMAGE` snapshots the live OS dictionary to `build/maynos64.img` / `build/maynos32.img` for instant cold-boot without re-parsing source.
-- **GUI Desktop:** `make run-gui` launches `os/gui_demo.fth` in a live 3× SDL2 window (`768×576`).
+- **GUI Desktop:** `make run-gui` launches `os/forth/gui_demo.fth` in a live 3× SDL2 window (`768×576`).
 
 ---
 
-## 5. MAYN-C-OS & On-Chip Self-Hosting C JIT (`os/mayncos.c`, `os/os_cc.h`)
+## 5. MAYN-C-OS v0.3 — Preemptive Kernel & On-Chip AOT C Compiler (`os/c/`)
 
-MAYN-C-OS v0.2 is a multi-core operating system written entirely in C (compiled by `mayn_cc`) that runs identically on the 64-bit & 32-bit C emulators and 4-core Verilator RTL.
+MAYN-C-OS v0.3 is a modular, multi-core preemptive operating system written entirely in C (compiled by `mayn_cc`) that runs identically on the 64-bit & 32-bit C emulators and 4-core Verilator RTL:
+- `os/c/kernel/kmem.h` — First-fit coalescing `kmalloc`/`kfree` heap allocator.
+- `os/c/kernel/fs.h` — RAMFS (`TXT` and native `BIN` executables) + persistent Block Disk (`Tile 0x400`) save/load.
+- `os/c/kernel/proc.h` — Hardware-timer preemptive round-robin scheduler (4 processes, private 128-word stacks, full 9-register context save/restore including `ALU_A`/`ALU_B`, atomic `INT_RETI`), plus dynamic Core Control & IPI (`Tile 0x380+k`) and SMP Mailbox dispatch.
+- `os/c/os_cc.h` — On-chip self-hosting native C compiler supporting both **AOT compilation to persistent executables** (`cc <src.c> <out>` → `exec <out>`) and **in-place JIT execution** (`cc <src.c>`).
+- `os/c/drivers/dma.h` & `os/c/apps/apps.h` — Hardware DMA driver and built-in apps (`gui`, `mandel`, `bench`, `cores`, `coreboot`, `preempt`).
 
 ### Shell Commands
 | Command | Description |
 |---|---|
-| `info` | Prints `core_id`, `core_count`, and live cycle counter (`TIMER_CYCLES`). |
-| `mem` | Displays heap statistics (`used`, `free`, `blocks`) from the first-fit coalescing `kmalloc`/`kfree` allocator. |
-| `ls` / `cat <f>` / `write <f> <text>` | In-memory RAMFS file listing, reading, and creation. |
-| `disksave` / `diskload` | Persists and restores the entire RAMFS across reboots via Block Disk (`Tile 0x400`). |
-| **`cc <file.c>`** | **On-chip self-hosting native C JIT compiler!** Parses C source directly from RAMFS inside MAYN, auto-detects 64-bit vs. 32-bit at runtime, emits native MAYN machine code into heap memory, executes it via `call_addr()`, and prints the return value (`=> 55`, `=> 720`). |
-| `ps` / `run` | Lists and executes cooperative kernel tasks. |
-| `smp` | Dispatches a native function to Core 1 over Mailbox 1 and prints `[Core 1] result = 42`. |
-| `dma` | Tests hardware `DMA_FILL` + `DMA_COPY` in Shared SRAM (`Tile 0x500`). |
-| `div` | Tests hardware signed divider (`Tile 0x600`: `q=43 r=11`). |
-| `fpu` | Tests hardware IEEE-754 FPU (`Tile 0x700`: `((10+4)*6)/2 = 42`). |
-| `gui` | Renders the live graphical dashboard via Display Blitter + Font ROM (`Tile 0x800`). |
+| `info` / `mem` | Core count, cycle counter, and kernel heap statistics (`used`, `free`, `blocks`). |
+| `ls` / `cat <f>` / `write <f> <text>` / `rm <f>` | RAMFS file management (`TXT` source/text and `BIN` native executables). |
+| `disksave` / `diskload` | Persists and restores all RAMFS `TXT` and `BIN` files across reboots via Block Disk (`Tile 0x400`). |
+| **`cc <src.c> <out>`** | **On-chip AOT C compiler:** compiles C source from RAMFS into a persistent native 64-bit or 32-bit `BIN` executable saved in RAMFS (and persisted by `disksave`). |
+| **`exec <bin>`** | Loads and executes a compiled native `BIN` executable from RAMFS (`=> 55`, `=> 720`). |
+| `cc <src.c>` | Compiles and immediately executes C source in-place (JIT convenience mode). |
+| **`preempt`** | Spawns two concurrent C processes (`alpha`, `beta`) on private stacks and runs the hardware-timer preemptive scheduler (`INT_PERIOD` + `INT_RETI`), reporting interleaves, context switches, and IRQs. |
+| `ps` | Displays the process table (`PID`, `NAME`, `STATE`, `TICKS`). |
+| `cores` / `coreboot <k>` | Inspects all cores via `Tile 0x380+k` and dynamically uploads/boots a native program + fires a hardware IPI to Core `k`. |
+| `smp <op> <a> <b>` | Dispatches an SMP job (`add`/`sub`/`mul`/`xor`) to worker cores over Mailbox 1. |
+| `dma` / `div` / `fpu` / `bench` | Tests and benchmarks hardware DMA, Divider, and IEEE-754 FPU tiles. |
+| `gui` / `mandel` | Renders the live graphical dashboard or fixed-point Mandelbrot set via Display Blitter (`Tile 0x800`). |
 | `halt` | Cleanly shuts down worker cores and halts Core 0. |
 
 ### Run MAYN-C-OS Interactively

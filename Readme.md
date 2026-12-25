@@ -9,8 +9,8 @@ The repository contains the entire stack from silicon to operating system — wr
 - **Modular C Emulators (`emu/`):** Single-core (`mayn_emu`, `mayn32_emu`) and multi-core SoC (`mayn_soc_emu`, `mayn32_soc_emu`) emulators with live SDL2 GUI display (`-G`), PPM screenshot export, persistent block disk (`-B`), and instant-boot image saving (`-I`).
 - **Optimizing Toolchain (`tools/`):** Macro & optimizing assembler (`mayn_as`, `-O0/-O1/-O2`), optimizing extended-C compiler (`mayn_cc`, `-O0/-O2`), and binary-to-hex BRAM converter (`bin2hex`).
 - **Two Multi-Core Operating Systems (`forth/`, `os/`):**
-  - **MAYN-OS (`os/maynos.fth`):** Built on a unified 32b/64b self-bootstrapping **Forth-2012** system with an inline assembler, native code compiler, preemptive multitasking, SMP worker dispatch, persistent block disk, and GUI desktop.
-  - **MAYN-C-OS (`os/mayncos.c` + `os/os_cc.h`):** Written in C with an interactive shell, coalescing heap allocator, RAMFS + persistent disk, cooperative tasks, 4-core SMP, DMA/DIV/FPU/GUI commands, and an **on-chip self-hosting native C JIT compiler** (`cc <file.c>`).
+  - **MAYN-OS (`os/forth/maynos.fth`):** Built on a unified 32b/64b self-bootstrapping **Forth-2012** system with an inline assembler, native code compiler, preemptive multitasking, SMP worker dispatch, persistent block disk, and GUI desktop.
+  - **MAYN-C-OS (`os/c/mayncos.c` + `os/c/os_cc.h`):** Written in C with an interactive shell, coalescing heap allocator, RAMFS + persistent disk, cooperative tasks, 4-core SMP, DMA/DIV/FPU/GUI commands, and an **on-chip self-hosting native C JIT compiler** (`cc <file.c>`).
 
 ---
 
@@ -80,7 +80,10 @@ mayn2/
 ├── tools/         mayn_as, mayn_cc, mayn_cfg, bin2hex, mayn_asm
 ├── std/           Standard assembly (soc.masm) and C (mayn.h) headers
 ├── forth/         Unified 32b/64b self-bootstrapping Forth-2012 + native compiler + GUI
-├── os/            MAYN-OS (Forth), MAYN-C-OS (C + on-chip C JIT), worker.masm, boot_sd.masm
+├── os/
+│   ├── forth/     MAYN-OS (Forth-2012 OS, GUI desktop demo, test suite)
+│   ├── c/         MAYN-C-OS (C OS + on-chip self-hosting C JIT compiler)
+│   └── ...        Shared worker.masm & Stage-1 boot_sd.masm ROM
 ├── examples/      Reference assembly & C test suites (01..08, examples/c/)
 └── build/         All compiled binaries, .hex images, and Verilator objects (gitignored)
 ```

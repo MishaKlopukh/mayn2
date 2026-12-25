@@ -1758,6 +1758,21 @@ static void gen_call(const expr_t *e, const char *dst) {
         if (strcmp(dst, "RA") != 0 && strcmp(dst, "DROP") != 0) emit("    #RA ~> %s", dst);
         return;
     }
+    if (strcmp(name, "asm") == 0) {
+        if (e->nargs != 1 || e->args[0]->kind != EX_STR) die("asm() requires a string literal");
+        for (int i = 0; i < n_strings; i++) {
+            if (strcmp(strings[i].label, e->args[0]->name) == 0) {
+                emit("%s", strings[i].data);
+                return;
+            }
+        }
+        die("asm() string literal not found");
+    }
+    if (strcmp(name, "fn_addr") == 0) {
+        if (e->nargs != 1 || e->args[0]->kind != EX_VAR) die("fn_addr() requires a function name");
+        if (strcmp(dst, "DROP") != 0) emit("    fn_%s ~> %s", e->args[0]->name, dst);
+        return;
+    }
 
     for (int i = 0; i < e->nargs; i++) {
         char s[64];
@@ -1866,6 +1881,10 @@ static void gen_expr(const expr_t *e, const char *dst) {
             return;
         }
         if (e->op == TK_AMP) {
+            if (e->lhs->kind == EX_VAR && !find_local(e->lhs->name) && !find_global(e->lhs->name)) {
+                if (strcmp(dst, "DROP") != 0) emit("    fn_%s ~> %s", e->lhs->name, dst);
+                return;
+            }
             gen_lval_addr(e->lhs);
             if (strcmp(dst, "RA") != 0 && strcmp(dst, "DROP") != 0) emit("    #RA ~> %s", dst);
             return;

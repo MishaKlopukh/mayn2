@@ -17,10 +17,12 @@
 #define OS_CC_H
 
 #define JIT_CAP 1024
-int g_jit[JIT_CAP];
-int g_jit_len = 0;
-int g_jit_is64 = 0;
-int g_jit_err = 0;
+int  g_jit[JIT_CAP];
+int *g_jit_out = 0;
+int  g_jit_cap = JIT_CAP;
+int  g_jit_len = 0;
+int  g_jit_is64 = 0;
+int  g_jit_err = 0;
 
 /* Register IDs & relative selectors */
 #define CC_IP 0
@@ -38,7 +40,7 @@ int g_jit_err = 0;
 #define CC_REL_RB 2  /* (~5)&7 */
 
 static void jit_w(int w) {
-    if (g_jit_len < JIT_CAP) g_jit[g_jit_len++] = w;
+    if (g_jit_len < g_jit_cap) g_jit_out[g_jit_len++] = w;
     else g_jit_err = 1;
 }
 
@@ -363,7 +365,7 @@ static int jit_jz_patch(void) {
     int p_ok = jit_swi0(0, 0, 0, CC_RA, 0);   /* ok_addr -> RA */
     int p_z  = jit_swi0(0, 0, 0, CC_RB, 0);   /* false_addr -> RB */
     jit_swi1(0, 0, 1, CC_IP, CC_SW);          /* #SW -> IP */
-    g_jit[p_ok] = (int)g_jit + g_jit_len;
+    g_jit_out[p_ok] = (int)g_jit_out + g_jit_len;
     return p_z;
 }
 
@@ -404,24 +406,24 @@ static void oc_stmt(void) {
         if (oc_tok == OT_ELSE) {
             oc_next();
             int p_end = jit_swi0(0, 0, 0, CC_IP, 0);
-            g_jit[p_else] = (int)g_jit + g_jit_len;
+            g_jit_out[p_else] = (int)g_jit_out + g_jit_len;
             oc_stmt();
-            g_jit[p_end] = (int)g_jit + g_jit_len;
+            g_jit_out[p_end] = (int)g_jit_out + g_jit_len;
         } else {
-            g_jit[p_else] = (int)g_jit + g_jit_len;
+            g_jit_out[p_else] = (int)g_jit_out + g_jit_len;
         }
         return;
     }
     if (oc_tok == OT_WHILE) {
         oc_next();
-        int loop_addr = (int)g_jit + g_jit_len;
+        int loop_addr = (int)g_jit_out + g_jit_len;
         if (oc_tok == OT_LP) oc_next();
         oc_expr();
         if (oc_tok == OT_RP) oc_next();
         int p_end = jit_jz_patch();
         oc_stmt();
         jit_swi0(0, 0, 0, CC_IP, loop_addr);
-        g_jit[p_end] = (int)g_jit + g_jit_len;
+        g_jit_out[p_end] = (int)g_jit_out + g_jit_len;
         return;
     }
     if (oc_tok == OT_RET) {
@@ -455,8 +457,10 @@ static void oc_stmt(void) {
     if (oc_tok == OT_SEMI) oc_next();
 }
 
-static int oc_compile_and_run(const char *src) {
+static int oc_compile_to(const char *src, int *out_buf, int cap) {
     int one = 1;
+    g_jit_out  = out_buf;
+    g_jit_cap  = cap;
     g_jit_is64 = ((one << 31) > 0);
     g_jit_len  = 0;
     g_jit_err  = 0;
@@ -492,8 +496,8 @@ static int oc_compile_and_run(const char *src) {
     }
 
     /* Epilogue */
-    int ep_addr = (int)g_jit + g_jit_len;
-    for (int i = 0; i < oc_nret; i++) g_jit[oc_ret_patches[i]] = ep_addr;
+    int ep_addr = (int)g_jit_out + g_jit_len;
+    for (int i = 0; i < oc_nret; i++) g_jit_out[oc_ret_patches[i]] = ep_addr;
     jit_swi1(0, 0, 1, CC_SP, CC_FP);          /* #FP -> SP */
     jit_pop_reg(CC_FP);                       /* POP FP */
     jit_pop_reg(CC_RP);                       /* POP RP */
@@ -508,7 +512,12 @@ static int oc_compile_and_run(const char *src) {
     prints(" words (");
     print_int(g_jit_is64 ? 64 : 32);
     prints("-bit native)\n");
+    return g_jit_len;
+}
 
+static int oc_compile_and_run(const char *src) {
+    int n = oc_compile_to(src, g_jit, JIT_CAP);
+    if (n < 0) return -1;
     int res = call_addr((int)g_jit);
     prints("=> ");
     print_int(res);
