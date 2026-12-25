@@ -31,6 +31,9 @@ module mayn_ps2 #(
     input  logic            ps2_data
 );
     localparam int AW = $clog2(DEPTH);
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire _unused_wdata = &{1'b0, wdata};
+    /* verilator lint_on UNUSEDSIGNAL */
 
     // Synchronize PS/2 clock & data + falling edge detect
     logic [2:0] pclk_sync;

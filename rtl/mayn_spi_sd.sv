@@ -26,6 +26,10 @@ module mayn_spi_sd #(
     input  logic            sd_miso,
     output logic            sd_cs_n
 );
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire _unused_wdata = &{1'b0, wdata};
+    /* verilator lint_on UNUSEDSIGNAL */
+
     // 512-byte sector buffer (128 x 32-bit words -> 1 BRAM / LUTRAM)
     logic [31:0] sec_buf [0:127];
     logic [31:0] buf_q;

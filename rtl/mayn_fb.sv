@@ -65,18 +65,29 @@ module mayn_fb #(
     // Dual-port VRAM (48 KB -> infers 24 DP16KD on ECP5 or 12 RAMB36E1 on Artix-7)
     logic [7:0] vram [0:FB_PIXELS-1];
 
+    // 8x8 ASCII Bitmap Font ROM (0x20..0x7F, 768 bytes -> 1 BRAM)
+    logic [7:0] font_rom [0:767];
+    initial $readmemh("rtl/font8x8.hex", font_rom);
+
     // Control registers
     logic [31:0] frame_count;
     logic [8:0]  reg_x, reg_y, reg_w, reg_h;
-    logic [23:0] reg_color, reg_bg;
+    logic [23:0] reg_color;
+    logic [24:0] reg_bg;
     logic [7:0]  reg_char;
 
-    // Hardware 2D Blitter FSM (CLEAR / FILL_RECT at 1 pixel/cycle)
-    typedef enum logic [1:0] { BLIT_IDLE = 2'd0, BLIT_CLEAR = 2'd1, BLIT_RECT = 2'd2 } blit_t;
+    // Hardware 2D Blitter FSM (CLEAR / FILL_RECT / DRAW_CHAR at 1 pixel/cycle)
+    typedef enum logic [1:0] {
+        BLIT_IDLE  = 2'd0,
+        BLIT_CLEAR = 2'd1,
+        BLIT_RECT  = 2'd2,
+        BLIT_CHAR  = 2'd3
+    } blit_t;
     blit_t       blit_st;
     logic [15:0] blit_idx;
     logic [8:0]  blit_dx, blit_dy;
-    logic [7:0]  blit_col;
+    logic [7:0]  blit_col, blit_bg;
+    logic [6:0]  blit_glyph;
 
     wire is_vram  = (offset >= 16'h0100) && (offset < (16'h0100 + 16'(FB_PIXELS)));
     wire [15:0] cpu_vram_addr = offset - 16'h0100;
@@ -92,6 +103,9 @@ module mayn_fb #(
     wire [8:0] rect_px = reg_x + blit_dx;
     wire [8:0] rect_py = reg_y + blit_dy;
     wire       rect_in = (rect_px < 9'(FB_W_PX)) && (rect_py < 9'(FB_H_PX));
+    wire [9:0] font_addr = {blit_glyph, blit_dy[2:0]};
+    wire [7:0] font_row  = (font_addr < 10'd768) ? font_rom[font_addr] : 8'd0;
+    wire       font_bit  = font_row[3'd7 - blit_dx[2:0]];
 
     always_comb begin
         vram_a_we    = 1'b0;
@@ -105,6 +119,10 @@ module mayn_fb #(
             vram_a_we    = rect_in;
             vram_a_addr  = {rect_py[7:0], rect_px[7:0]};
             vram_a_wdata = blit_col;
+        end else if (blit_st == BLIT_CHAR) begin
+            vram_a_we    = rect_in && (font_bit || !reg_bg[24]);
+            vram_a_addr  = {rect_py[7:0], rect_px[7:0]};
+            vram_a_wdata = font_bit ? blit_col : blit_bg;
         end else if (req && we && is_vram) begin
             vram_a_we    = 1'b1;
             vram_a_addr  = cpu_vram_addr;
@@ -126,14 +144,16 @@ module mayn_fb #(
             reg_y         <= 9'd0;
             reg_w         <= 9'd0;
             reg_h         <= 9'd0;
-            reg_color     <= 24'd0;
-            reg_bg        <= 24'd0;
+            reg_color     <= 24'hFFFFFF;
+            reg_bg        <= 25'h100_0000;
             reg_char      <= 8'd0;
             blit_st       <= BLIT_IDLE;
             blit_idx      <= 16'd0;
             blit_dx       <= 9'd0;
             blit_dy       <= 9'd0;
             blit_col      <= 8'd0;
+            blit_bg       <= 8'd0;
+            blit_glyph    <= 7'd0;
             vram_rd_valid <= 1'b0;
             vram_rd_addr_q <= 16'd0;
         end else begin
@@ -148,6 +168,18 @@ module mayn_fb #(
                     blit_dx <= 9'd0;
                     if (blit_dy + 9'd1 >= reg_h) blit_st <= BLIT_IDLE;
                     else blit_dy <= blit_dy + 9'd1;
+                end else begin
+                    blit_dx <= blit_dx + 9'd1;
+                end
+            end else if (blit_st == BLIT_CHAR) begin
+                if (blit_dx == 9'd7) begin
+                    blit_dx <= 9'd0;
+                    if (blit_dy == 9'd7) begin
+                        blit_st <= BLIT_IDLE;
+                        reg_x   <= reg_x + 9'd8;
+                    end else begin
+                        blit_dy <= blit_dy + 9'd1;
+                    end
                 end else begin
                     blit_dx <= blit_dx + 9'd1;
                 end
@@ -166,7 +198,13 @@ module mayn_fb #(
                             blit_dy  <= 9'd0;
                             blit_col <= rgb24_to_332(reg_color);
                         end else if (wdata[2:0] == 3'd4) begin
-                            reg_x <= reg_x + 9'd8;
+                            blit_st    <= BLIT_CHAR;
+                            blit_dx    <= 9'd0;
+                            blit_dy    <= 9'd0;
+                            blit_col   <= rgb24_to_332(reg_color);
+                            blit_bg    <= rgb24_to_332(reg_bg[23:0]);
+                            blit_glyph <= (reg_char >= 8'h20 && reg_char <= 8'h7F)
+                                          ? (reg_char[6:0] - 7'h20) : 7'd0;
                         end
                     end
                     4'h4: reg_x     <= wdata[8:0];
@@ -174,7 +212,7 @@ module mayn_fb #(
                     4'h6: reg_w     <= wdata[8:0];
                     4'h7: reg_h     <= wdata[8:0];
                     4'h8: reg_color <= wdata[23:0];
-                    4'h9: reg_bg    <= wdata[23:0];
+                    4'h9: reg_bg    <= wdata[24:0];
                     4'hA: reg_char  <= wdata[7:0];
                     default: ;
                 endcase
@@ -199,7 +237,7 @@ module mayn_fb #(
                 4'h6: rdata = {{(XLEN-9){1'b0}},  reg_w};
                 4'h7: rdata = {{(XLEN-9){1'b0}},  reg_h};
                 4'h8: rdata = {{(XLEN-24){1'b0}}, reg_color};
-                4'h9: rdata = {{(XLEN-24){1'b0}}, reg_bg};
+                4'h9: rdata = {{(XLEN-25){1'b0}}, reg_bg};
                 4'hA: rdata = {{(XLEN-8){1'b0}},  reg_char};
                 default: rdata = '0;
             endcase

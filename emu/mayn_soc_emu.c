@@ -20,8 +20,9 @@
 
 #define TILE_SHARED_SRAM  0x100
 #define TILE_MAILBOX_BASE 0x200
-#define TILE_SHARED_UART  0x300
-#define TILE_BLK_DEV      0x400
+#define TILE_SHARED_UART    0x300
+#define TILE_CORE_CTRL_BASE 0x380
+#define TILE_BLK_DEV        0x400
 #define TILE_DMA          0x500
 #define TILE_DIV          0x600
 #define TILE_FPU          0x700
@@ -46,6 +47,8 @@ typedef struct {
     mod_intc_t   intc;
     mayn_word_t *local_ram;
     mayn_word_t  local_cells;
+    int          sw_rst;
+    mayn_word_t  load_addr;
 } core_tile_t;
 
 typedef struct {
@@ -87,6 +90,18 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     if (tile == TILE_SHARED_UART) {
         return mod_uart_read(offset, val);
     }
+    if (tile >= TILE_CORE_CTRL_BASE && tile < TILE_CORE_CTRL_BASE + soc->n_cores) {
+        core_tile_t *t = &soc->tiles[tile - TILE_CORE_CTRL_BASE];
+        switch (offset & 7) {
+            case 0: *val = (mayn_word_t)(t->sw_rst ? 1 : 0); return BUS_OK;
+            case 1: *val = (mayn_word_t)(t->core.halted ? 1 : 0); return BUS_OK;
+            case 3: *val = t->intc.pend; return BUS_OK;
+            case 4: *val = t->intc.vec; return BUS_OK;
+            case 5: *val = t->intc.enable; return BUS_OK;
+            case 6: *val = t->load_addr; return BUS_OK;
+            default: *val = 0; return BUS_OK;
+        }
+    }
     if (tile == TILE_BLK_DEV) {
         return mod_blk_read(&soc->blk, offset, val);
     }
@@ -125,6 +140,53 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     }
     if (tile == TILE_SHARED_UART) {
         return mod_uart_write(offset, val);
+    }
+    if (tile >= TILE_CORE_CTRL_BASE && tile < TILE_CORE_CTRL_BASE + soc->n_cores) {
+        uint32_t cid = (uint32_t)(tile - TILE_CORE_CTRL_BASE);
+        core_tile_t *t = &soc->tiles[cid];
+        switch (offset & 7) {
+            case 0: {
+                int new_rst = (val & 1) ? 1 : 0;
+                if (new_rst) {
+                    t->sw_rst = 1;
+                    t->core.halted = 0;
+                    t->intc.pend = 0;
+                    t->intc.period = 0;
+                    t->intc.counter = 0;
+                    t->intc.saved_ip = 0;
+                    t->intc.in_irq = 0;
+                } else if (t->sw_rst) {
+                    t->sw_rst = 0;
+                    mayn_bus_t bus = t->core.bus;
+                    int tr = t->core.trace;
+                    mayn_core_init(&t->core, cid, bus, tr);
+                    mod_alu_init(&t->alu);
+                    mod_muxer_init(&t->muxer);
+                    mod_timer_init(&t->timer);
+                    t->muxer.win[0].tile = TILE_SHARED_SRAM;
+                    t->muxer.win[0].base = 0;
+                    t->muxer.win[0].ctrl = 1;
+                    if (soc->n_mailboxes > 0) {
+                        t->muxer.win[1].tile = TILE_MAILBOX_BASE;
+                        t->muxer.win[1].base = 0;
+                        t->muxer.win[1].ctrl = 1;
+                    }
+                    /* Load boot vector from local_ram[0] (matches RTL S_BOOT) */
+                    t->core.regs[0] = t->local_ram[0];
+                    if (t->core.regs[0] == 0) t->core.halted = 1;
+                }
+                return BUS_OK;
+            }
+            case 2: t->intc.pend |= val; return BUS_OK;
+            case 4: t->intc.vec = val; return BUS_OK;
+            case 5: t->intc.enable = val; return BUS_OK;
+            case 6: t->load_addr = val & 0xFFFF; return BUS_OK;
+            case 7:
+                if (t->load_addr < t->local_cells) t->local_ram[t->load_addr] = val;
+                t->load_addr = (t->load_addr + 1) & 0xFFFF;
+                return BUS_OK;
+            default: return BUS_OK;
+        }
     }
     if (tile == TILE_BLK_DEV) {
         return mod_blk_write(&soc->blk, offset, val);
@@ -356,6 +418,7 @@ int main(int argc, char **argv) {
         mod_dma_tick(&soc->dma, &soc->shared_sram);
         for (uint32_t i = 0; i < n_cores; i++) {
             core_tile_t *t = &soc->tiles[i];
+            if (t->sw_rst) continue;
             mod_timer_tick(&t->timer);
             if (t->intc.period > 0 && !t->core.halted) {
                 if (++t->intc.counter >= t->intc.period) {

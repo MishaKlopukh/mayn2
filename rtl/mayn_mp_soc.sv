@@ -18,7 +18,12 @@ module mayn_mp_soc #(
     parameter int N_XALU         = 0,
     parameter bit HAS_LOCAL_MUL  = 1'b1,
     parameter bit PIPE_LOCAL_MUL = 1'b0,
-    parameter bit FPU_HALF_CLK   = 1'b0
+    parameter bit FPU_HALF_CLK   = 1'b0,
+    parameter bit HAS_FB         = 1'b1,
+    parameter bit HAS_PS2        = 1'b1,
+    parameter bit HAS_SD         = 1'b1,
+    parameter     BOOT_HEX       = "",
+    parameter     WORKER_HEX     = ""
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -29,6 +34,25 @@ module mayn_mp_soc #(
     output logic [7:0]      uart_tx_data,
     output logic            uart_rx_req,
     input  logic [7:0]      uart_rx_data,
+
+    // Display Video Scanout (Tile 0x800, 640x480 @ 60Hz)
+    input  logic            pix_clk,
+    output logic            vid_hsync,
+    output logic            vid_vsync,
+    output logic            vid_de,
+    output logic [7:0]      vid_r,
+    output logic [7:0]      vid_g,
+    output logic [7:0]      vid_b,
+
+    // PS/2 HID Input (Tile 0x900)
+    input  logic            ps2_clk,
+    input  logic            ps2_data,
+
+    // MicroSD SPI Storage (Tile 0x400)
+    output logic            sd_sclk,
+    output logic            sd_mosi,
+    input  logic            sd_miso,
+    output logic            sd_cs_n,
 
     // External per-core RAM loader port (active while !rst_n)
     input  logic            load_we,
@@ -74,8 +98,8 @@ module mayn_mp_soc #(
     localparam int N_XA_A  = (N_XALU > 0) ? N_XALU : 1;
     logic [CIDW-1:0] rr_ptr;
 
-    logic               sram_gnt_v, dma_gnt_v, shuart_gnt_v;
-    logic [CIDW-1:0]    sram_gnt_id, dma_gnt_id, shuart_gnt_id;
+    logic               sram_gnt_v, dma_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v;
+    logic [CIDW-1:0]    sram_gnt_id, dma_gnt_id, shuart_gnt_id, sd_gnt_id, fb_gnt_id, ps2_gnt_id;
     logic [N_MB_A-1:0]  mb_gnt_v;
     logic [CIDW-1:0]    mb_gnt_id   [0:N_MB_A-1];
     logic [N_DIV_A-1:0] div_gnt_v;
@@ -84,6 +108,9 @@ module mayn_mp_soc #(
     logic [CIDW-1:0]    fpu_gnt_id  [0:N_FPU_A-1];
     logic [N_XA_A-1:0]  xalu_gnt_v;
     logic [CIDW-1:0]    xalu_gnt_id [0:N_XA_A-1];
+    logic [N_CORES-1:0] cctrl_gnt_v;
+    logic [CIDW-1:0]    cctrl_gnt_id [0:N_CORES-1];
+    logic [XLEN-1:0]    cctrl_rdata  [0:N_CORES-1];
 
     logic [XLEN-1:0] rem_rdata_c [0:N_CORES-1];
     logic            rem_ready_c [0:N_CORES-1];
@@ -98,6 +125,15 @@ module mayn_mp_soc #(
         for (c = 0; c < N_CORES; c++) begin : gen_core
             logic [6:0][XLEN-1:0] dbg_unused;
 
+            // Per-core Control & IPI Tile (Tile 0x380 + c)
+            logic        core_sw_rst;
+            logic [15:0] cctrl_load_addr;
+            wire         core_rst_n  = rst_n && !core_sw_rst;
+            wire         cctrl_wr    = cctrl_gnt_v[c] && rem_we[cctrl_gnt_id[c]];
+            wire [2:0]   cctrl_off   = rem_offset[cctrl_gnt_id[c]][2:0];
+            wire [XLEN-1:0] cctrl_wd = rem_wdata[cctrl_gnt_id[c]];
+            wire         cctrl_ld_we = cctrl_wr && (cctrl_off == 3'h7);
+
             // Per-core Interrupt Controller (0x0038..0x003F)
             logic [XLEN-1:0] int_vec, int_enable, int_pend, int_period, int_cnt, int_saved_ip;
             logic            int_in_irq, core_irq_ack;
@@ -107,7 +143,7 @@ module mayn_mp_soc #(
 
             mayn_core #(.XLEN(XLEN)) u_core (
                 .clk          (clk),
-                .rst_n        (rst_n),
+                .rst_n        (core_rst_n),
                 .halted       (core_halted[c]),
                 .imem_valid   (imem_valid[c]),
                 .imem_addr    (imem_addr[c]),
@@ -154,7 +190,7 @@ module mayn_mp_soc #(
                 .CORE_COUNT (N_CORES)
             ) u_mux (
                 .clk       (clk),
-                .rst_n     (rst_n),
+                .rst_n     (core_rst_n),
                 .we        (mux_sel && dmem_we[c]),
                 .offset    (dmem_addr[c][2:0]),
                 .wdata     (dmem_wdata[c][15:0]),
@@ -171,7 +207,7 @@ module mayn_mp_soc #(
                 .PIPE_MUL (PIPE_LOCAL_MUL)
             ) u_alu (
                 .clk    (clk),
-                .rst_n  (rst_n),
+                .rst_n  (core_rst_n),
                 .we     (alu_sel && dmem_we[c]),
                 .offset (dmem_addr[c][3:0]),
                 .wdata  (dmem_wdata[c]),
@@ -179,54 +215,99 @@ module mayn_mp_soc #(
                 .ready  (alu_ready)
             );
 
-            // Local Timer + Periodic INTC
+            // Local Timer + Periodic INTC + Remote Core Control & IPI (Tile 0x380 + c)
             logic [XLEN-1:0] tmr_cycles, tmr_wake;
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    tmr_cycles   <= '0;
-                    tmr_wake     <= '0;
-                    int_vec      <= '0;
-                    int_enable   <= '0;
-                    int_pend     <= '0;
-                    int_period   <= '0;
-                    int_cnt      <= '0;
-                    int_saved_ip <= '0;
-                    int_in_irq   <= 1'b0;
+                    core_sw_rst     <= 1'b0;
+                    cctrl_load_addr <= 16'd0;
+                    tmr_cycles      <= '0;
+                    tmr_wake        <= '0;
+                    int_vec         <= '0;
+                    int_enable      <= '0;
+                    int_pend        <= '0;
+                    int_period      <= '0;
+                    int_cnt         <= '0;
+                    int_saved_ip    <= '0;
+                    int_in_irq      <= 1'b0;
                 end else begin
-                    tmr_cycles <= tmr_cycles + XLEN'(1);
-                    if (tmr_sel && dmem_we[c] && dmem_addr[c][3:0] == 4'h1) begin
-                        tmr_wake <= dmem_wdata[c];
-                    end
-
-                    // Periodic timer IRQ (bit 0)
-                    if (int_period != '0 && !core_halted[c]) begin
-                        if (int_cnt + XLEN'(1) >= int_period) begin
-                            int_cnt     <= '0;
-                            int_pend[0] <= 1'b1;
-                        end else begin
-                            int_cnt <= int_cnt + XLEN'(1);
-                        end
-                    end
-
-                    // Interrupt taken by core
-                    if (core_irq_ack) begin
-                        int_saved_ip <= core_irq_saved_ip;
-                        int_in_irq   <= 1'b1;
-                    end
-
-                    // INTC register writes (0x38..0x3E)
-                    if (intc_sel && dmem_we[c]) begin
-                        case (dmem_addr[c][2:0])
-                            3'h0: int_vec    <= dmem_wdata[c];
-                            3'h1: int_enable <= dmem_wdata[c];
-                            3'h2: int_pend   <= int_pend & ~dmem_wdata[c];
-                            3'h3: begin int_period <= dmem_wdata[c]; int_cnt <= '0; end
-                            3'h4: int_pend   <= int_pend | dmem_wdata[c];
-                            3'h6: int_in_irq <= 1'b0;
+                    // Remote Core Control & IPI tile writes (Tile 0x380 + c)
+                    if (cctrl_wr) begin
+                        case (cctrl_off)
+                            3'h0: core_sw_rst     <= cctrl_wd[0];
+                            3'h2: int_pend        <= int_pend | cctrl_wd; // Hardware IPI!
+                            3'h4: int_vec         <= cctrl_wd;
+                            3'h5: int_enable      <= cctrl_wd;
+                            3'h6: cctrl_load_addr <= cctrl_wd[15:0];
+                            3'h7: cctrl_load_addr <= cctrl_load_addr + 16'd1;
                             default: ;
                         endcase
                     end
+
+                    if (core_sw_rst) begin
+                        tmr_cycles   <= '0;
+                        tmr_wake     <= '0;
+                        int_pend     <= '0;
+                        int_period   <= '0;
+                        int_cnt      <= '0;
+                        int_saved_ip <= '0;
+                        int_in_irq   <= 1'b0;
+                    end else begin
+                        tmr_cycles <= tmr_cycles + XLEN'(1);
+                        if (tmr_sel && dmem_we[c] && dmem_addr[c][3:0] == 4'h1) begin
+                            tmr_wake <= dmem_wdata[c];
+                        end
+
+                        // Periodic timer IRQ (bit 0)
+                        if (int_period != '0 && !core_halted[c]) begin
+                            if (int_cnt + XLEN'(1) >= int_period) begin
+                                int_cnt     <= '0;
+                                int_pend[0] <= 1'b1;
+                            end else begin
+                                int_cnt <= int_cnt + XLEN'(1);
+                            end
+                        end
+
+                        // Interrupt taken by core
+                        if (core_irq_ack) begin
+                            int_saved_ip <= core_irq_saved_ip;
+                            int_in_irq   <= 1'b1;
+                        end
+
+                        // Local INTC register writes (0x38..0x3E)
+                        if (intc_sel && dmem_we[c]) begin
+                            case (dmem_addr[c][2:0])
+                                3'h0: int_vec    <= dmem_wdata[c];
+                                3'h1: int_enable <= dmem_wdata[c];
+                                3'h2: int_pend   <= int_pend & ~dmem_wdata[c];
+                                3'h3: begin int_period <= dmem_wdata[c]; int_cnt <= '0; end
+                                3'h4: int_pend   <= int_pend | dmem_wdata[c];
+                                3'h6: int_in_irq <= 1'b0;
+                                default: ;
+                            endcase
+                        end
+                    end
                 end
+            end
+
+            // Remote Core Control tile read mux (Tile 0x380 + c)
+            always_comb begin
+                case (cctrl_off)
+                    3'h0: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_sw_rst};
+                    3'h1: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_halted[c]};
+                    3'h3: cctrl_rdata[c] = int_pend;
+                    3'h4: cctrl_rdata[c] = int_vec;
+                    3'h5: cctrl_rdata[c] = int_enable;
+                    3'h6: cctrl_rdata[c] = {{(XLEN-16){1'b0}}, cctrl_load_addr};
+                    default: cctrl_rdata[c] = '0;
+                endcase
+            end
+
+            // Optional standalone cold-boot BRAM pre-initialization ($readmemh)
+            if (c == 0 && BOOT_HEX != "") begin : gen_boot_init
+                initial $readmemh(BOOT_HEX, lram);
+            end else if (c > 0 && WORKER_HEX != "") begin : gen_worker_init
+                initial $readmemh(WORKER_HEX, lram);
             end
 
             // True synchronous dual-port BRAM read/write (no async reset on lram!)
@@ -237,6 +318,8 @@ module mayn_mp_soc #(
             always_ff @(posedge clk) begin
                 if (load_we && int'(load_core) == c) begin
                     lram[load_addr[LAW-1:0]] <= load_wdata;
+                end else if (cctrl_ld_we) begin
+                    lram[cctrl_load_addr[LAW-1:0]] <= cctrl_wd;
                 end else if (ram_sel && dmem_we[c]) begin
                     lram[dmem_addr[c][LAW-1:0]] <= dmem_wdata[c];
                 end
@@ -244,8 +327,8 @@ module mayn_mp_soc #(
                 lram_dq <= lram[dmem_addr[c][LAW-1:0]];
             end
 
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
+            always_ff @(posedge clk or negedge core_rst_n) begin
+                if (!core_rst_n) begin
                     lram_iv <= 1'b0;
                     lram_ia <= '0;
                     lram_dv <= 1'b0;
@@ -353,10 +436,14 @@ module mayn_mp_soc #(
         sram_gnt_v   = 1'b0; sram_gnt_id   = '0;
         dma_gnt_v    = 1'b0; dma_gnt_id    = '0;
         shuart_gnt_v = 1'b0; shuart_gnt_id = '0;
+        sd_gnt_v     = 1'b0; sd_gnt_id     = '0;
+        fb_gnt_v     = 1'b0; fb_gnt_id     = '0;
+        ps2_gnt_v    = 1'b0; ps2_gnt_id    = '0;
         for (int m0 = 0; m0 < N_MB_A; m0++)  begin mb_gnt_v[m0]   = 1'b0; mb_gnt_id[m0]   = '0; end
         for (int d0 = 0; d0 < N_DIV_A; d0++) begin div_gnt_v[d0]  = 1'b0; div_gnt_id[d0]  = '0; end
         for (int f0 = 0; f0 < N_FPU_A; f0++) begin fpu_gnt_v[f0]  = 1'b0; fpu_gnt_id[f0]  = '0; end
         for (int a0 = 0; a0 < N_XA_A; a0++)  begin xalu_gnt_v[a0] = 1'b0; xalu_gnt_id[a0] = '0; end
+        for (int k0 = 0; k0 < N_CORES; k0++) begin cctrl_gnt_v[k0] = 1'b0; cctrl_gnt_id[k0] = '0; end
         for (int i = 0; i < N_CORES; i++) begin
             idx_i = int'(rr_ptr) + i;
             if (idx_i >= N_CORES) idx_i = idx_i - N_CORES;
@@ -364,7 +451,10 @@ module mayn_mp_soc #(
             if (rem_req[idx]) begin
                 if (!sram_gnt_v   && rem_tile[idx] == 12'h100) begin sram_gnt_v   = 1'b1; sram_gnt_id   = idx; end
                 if (!shuart_gnt_v && rem_tile[idx] == 12'h300) begin shuart_gnt_v = 1'b1; shuart_gnt_id = idx; end
+                if (!sd_gnt_v     && rem_tile[idx] == 12'h400) begin sd_gnt_v     = 1'b1; sd_gnt_id     = idx; end
                 if (!dma_gnt_v    && rem_tile[idx] == 12'h500) begin dma_gnt_v    = 1'b1; dma_gnt_id    = idx; end
+                if (!fb_gnt_v     && rem_tile[idx] == 12'h800) begin fb_gnt_v     = 1'b1; fb_gnt_id     = idx; end
+                if (!ps2_gnt_v    && rem_tile[idx] == 12'h900) begin ps2_gnt_v    = 1'b1; ps2_gnt_id    = idx; end
                 for (int m1 = 0; m1 < N_MBOX; m1++) begin
                     if (!mb_gnt_v[m1] && rem_tile[idx] == 12'(12'h200 + m1)) begin
                         mb_gnt_v[m1]  = 1'b1;
@@ -387,6 +477,12 @@ module mayn_mp_soc #(
                     if (!xalu_gnt_v[a1] && rem_tile[idx] == 12'(12'hA00 + a1)) begin
                         xalu_gnt_v[a1]  = 1'b1;
                         xalu_gnt_id[a1] = idx;
+                    end
+                end
+                for (int k1 = 0; k1 < N_CORES; k1++) begin
+                    if (!cctrl_gnt_v[k1] && rem_tile[idx] == 12'(12'h380 + k1)) begin
+                        cctrl_gnt_v[k1]  = 1'b1;
+                        cctrl_gnt_id[k1] = idx;
                     end
                 end
             end
@@ -569,6 +665,82 @@ module mayn_mp_soc #(
         end
     endgenerate
 
+    // PC Peripherals: MicroSD SPI (Tile 0x400), Display FB (Tile 0x800), PS/2 HID (Tile 0x900)
+    logic [XLEN-1:0] sd_rdata, fb_rdata, ps2_rdata;
+    logic            sd_ready, fb_ready, ps2_ready;
+
+    generate
+        if (HAS_SD) begin : gen_sd
+            mayn_spi_sd #(.XLEN(XLEN)) u_sd (
+                .clk     (clk),
+                .rst_n   (rst_n),
+                .req     (sd_gnt_v),
+                .we      (rem_we[sd_gnt_id]),
+                .offset  (rem_offset[sd_gnt_id][9:0]),
+                .wdata   (rem_wdata[sd_gnt_id]),
+                .rdata   (sd_rdata),
+                .ready   (sd_ready),
+                .sd_sclk (sd_sclk),
+                .sd_mosi (sd_mosi),
+                .sd_miso (sd_miso),
+                .sd_cs_n (sd_cs_n)
+            );
+        end else begin : gen_no_sd
+            assign sd_rdata = '0;
+            assign sd_ready = 1'b1;
+            assign sd_sclk  = 1'b0;
+            assign sd_mosi  = 1'b1;
+            assign sd_cs_n  = 1'b1;
+        end
+
+        if (HAS_FB) begin : gen_fb
+            mayn_fb #(.XLEN(XLEN)) u_fb (
+                .clk       (clk),
+                .rst_n     (rst_n),
+                .req       (fb_gnt_v),
+                .we        (rem_we[fb_gnt_id]),
+                .offset    (rem_offset[fb_gnt_id]),
+                .wdata     (rem_wdata[fb_gnt_id]),
+                .rdata     (fb_rdata),
+                .ready     (fb_ready),
+                .pix_clk   (pix_clk),
+                .vid_hsync (vid_hsync),
+                .vid_vsync (vid_vsync),
+                .vid_de    (vid_de),
+                .vid_r     (vid_r),
+                .vid_g     (vid_g),
+                .vid_b     (vid_b)
+            );
+        end else begin : gen_no_fb
+            assign fb_rdata  = '0;
+            assign fb_ready  = 1'b1;
+            assign vid_hsync = 1'b1;
+            assign vid_vsync = 1'b1;
+            assign vid_de    = 1'b0;
+            assign vid_r     = 8'd0;
+            assign vid_g     = 8'd0;
+            assign vid_b     = 8'd0;
+        end
+
+        if (HAS_PS2) begin : gen_ps2
+            mayn_ps2 #(.XLEN(XLEN), .DEPTH(64)) u_ps2 (
+                .clk      (clk),
+                .rst_n    (rst_n),
+                .req      (ps2_gnt_v),
+                .we       (rem_we[ps2_gnt_id]),
+                .offset   (rem_offset[ps2_gnt_id][2:0]),
+                .wdata    (rem_wdata[ps2_gnt_id]),
+                .rdata    (ps2_rdata),
+                .ready    (ps2_ready),
+                .ps2_clk  (ps2_clk),
+                .ps2_data (ps2_data)
+            );
+        end else begin : gen_no_ps2
+            assign ps2_rdata = '0;
+            assign ps2_ready = 1'b1;
+        end
+    endgenerate
+
     // Shared UART (Tile 0x300)
     wire sh_uart_tx_v = shuart_gnt_v && rem_we[shuart_gnt_id] && (rem_offset[shuart_gnt_id][1:0] == 2'h0);
 
@@ -587,6 +759,15 @@ module mayn_mp_soc #(
             end else if (dma_gnt_v && (int'(dma_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = dma_reg_rdata;
                 rem_ready_c[c2] = dma_reg_ready;
+            end else if (sd_gnt_v && (int'(sd_gnt_id) == c2)) begin
+                rem_rdata_c[c2] = sd_rdata;
+                rem_ready_c[c2] = sd_ready;
+            end else if (fb_gnt_v && (int'(fb_gnt_id) == c2)) begin
+                rem_rdata_c[c2] = fb_rdata;
+                rem_ready_c[c2] = fb_ready;
+            end else if (ps2_gnt_v && (int'(ps2_gnt_id) == c2)) begin
+                rem_rdata_c[c2] = ps2_rdata;
+                rem_ready_c[c2] = ps2_ready;
             end else if (shuart_gnt_v && (int'(shuart_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = '0;
                 rem_ready_c[c2] = 1'b1;
@@ -612,6 +793,12 @@ module mayn_mp_soc #(
                 for (int a2 = 0; a2 < N_XALU; a2++) begin
                     if (xalu_gnt_v[a2] && (int'(xalu_gnt_id[a2]) == c2)) begin
                         rem_rdata_c[c2] = xalu_rdata[a2];
+                        rem_ready_c[c2] = 1'b1;
+                    end
+                end
+                for (int k2 = 0; k2 < N_CORES; k2++) begin
+                    if (cctrl_gnt_v[k2] && (int'(cctrl_gnt_id[k2]) == c2)) begin
+                        rem_rdata_c[c2] = cctrl_rdata[k2];
                         rem_ready_c[c2] = 1'b1;
                     end
                 end

@@ -1,0 +1,106 @@
+// Example 08: Dynamic Core Boot & Hardware IPI via Mappable Core Control Tiles (0x380 + k)
+// Core 1 starts completely EMPTY (halted). Core 0:
+//   1. Maps Core 1's control tile (0x381) into Window 2 (0x30000)
+//   2. Asserts CORE_RST = 1 on Core 1
+//   3. Copies a tiny program + IPI handler directly into Core 1's private LRAM!
+//   4. Pre-configures Core 1's CORE_INT_VEC and CORE_INT_EN remotely
+//   5. Releases CORE_RST = 0 -> Core 1 boots!
+//   6. Sends a hardware IPI (bit 1) to Core 1 via CORE_IPI
+//   7. Waits for Core 1's CORE_HALTED == 1 and prints the result written to Shared SRAM!
+
+.org 0
+.word main
+
+.include "../std/soc.masm"
+
+.const SHRAM      0x10000
+.const INT_PEND   0x003A
+.const C1_BASE    0x30000
+.const C1_RST     0x30000
+.const C1_HALTED  0x30001
+.const C1_IPI     0x30002
+.const C1_INT_VEC 0x30004
+.const C1_INT_EN  0x30005
+.const C1_LD_ADDR 0x30006
+.const C1_LD_DATA 0x30007
+
+.org 0x40
+main:
+    // Clear Shared SRAM[0] (result slot) and Shared SRAM[1] (ready flag)
+    0 ~> SHRAM
+    0 ~> SHRAM + 1
+
+    // Map Core 1 Control & IPI Tile (0x381) to Window 2 (0x30000)
+    2 ~> MUX_IDX
+    0x381 ~> MUX_TILE
+    0 ~> MUX_OFFSET
+    1 ~> MUX_CTRL
+
+    // 1. Hold Core 1 in reset
+    1 ~> C1_RST
+
+    // 2. Write Core 1 boot vector (entry = 0x0040) at Core 1 LRAM[0]
+    0 ~> C1_LD_ADDR
+    0x40 ~> C1_LD_DATA
+
+    // 3. Copy Core 1's program (c1_prog .. c1_prog_end) into Core 1 LRAM[0x40..]
+    0x40 ~> C1_LD_ADDR
+    c1_prog ~> SP
+    c1_prog_end ~> ALU_A
+    c1_prog ~> ALU_B
+    #ALU_SUB ~> FP
+copy_loop:
+    #SP+0 ~> C1_LD_DATA
+    SP+1 ~> SP
+    FP-1 ~> FP
+    JMP_IF #FP, copy_loop
+
+    // 4. Remotely configure Core 1's interrupt vector (= 0x40 + (c1_isr - c1_prog)) & enable bit 1 (IPI)
+    c1_isr ~> ALU_A
+    c1_prog ~> ALU_B
+    #ALU_SUB ~> ALU_A
+    0x40 ~> ALU_B
+    #ALU_ADD ~> C1_INT_VEC
+    2 ~> C1_INT_EN
+
+    // 5. Release Core 1 from reset -> Core 1 boots!
+    0 ~> C1_RST
+
+    // Wait for Core 1 to signal ready in SHRAM[1]
+wait_c1_ready:
+    #SHRAM+1 ~> FP
+    JMP_IF #FP, send_ipi
+    JMP wait_c1_ready
+
+send_ipi:
+    // 6. Fire hardware IPI (bit 1) into Core 1!
+    2 ~> C1_IPI
+
+    // 7. Wait for Core 1 to finish ISR and halt (C1_HALTED == 1)
+wait_c1_halt:
+    #C1_HALTED ~> FP
+    JMP_IF #FP, done
+    JMP wait_c1_halt
+
+done:
+    // Print char written by Core 1's IPI handler in SHRAM[0] ('I' = 73) + '!' + '\n'
+    #SHRAM ~> UART_TX
+    PUTC 33
+    PUTC 10
+    HALT
+
+// ---------------------------------------------------------------------------
+// Relocatable mini-program uploaded into Core 1's LRAM at 0x0040!
+// (Uses only PC-relative / fixed-address moves so it works at 0x40!)
+// ---------------------------------------------------------------------------
+c1_prog:
+    // Signal Core 0 that Core 1 booted (SHRAM[1] = 1), then spin waiting for IPI!
+    1 ~> SHRAM + 1
+c1_spin:
+    IP+0 ~> IP             // position-independent spin until Core 0's IPI preempts us!
+c1_isr:
+    // IPI handler: acknowledge bit 1, write 'I' (73) to SHRAM[0], and HALT!
+    2 ~> INT_PEND
+    73 ~> SHRAM
+    HALT
+c1_prog_end:

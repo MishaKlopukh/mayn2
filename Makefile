@@ -12,9 +12,9 @@ endif
 EMU_SRCS = emu/mayn_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c
 SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_blk.c emu/mod_dma.c emu/mod_div.c emu/mod_fpu.c emu/mod_input.c emu/mod_fb.c
 
-BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg
+BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg $(BUILD)/bin2hex
 
-.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos config
+.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos config boot-hex
 
 all: $(BINS)
 
@@ -44,6 +44,24 @@ $(BUILD)/mayn_cc: tools/mayn_cc.c | $(BUILD)
 
 $(BUILD)/mayn_cfg: tools/mayn_cfg.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
+
+$(BUILD)/bin2hex: tools/bin2hex.c | $(BUILD)
+	$(CC) $(CFLAGS) $< -o $@
+
+boot-hex: $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/bin2hex
+	$(BUILD)/mayn_as -o $(BUILD)/boot_sd64.bin os/boot_sd.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/boot_sd32.bin os/boot_sd.masm
+	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
+	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/mayncos.c
+	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos.masm
+	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos.masm
+	$(BUILD)/bin2hex -64 $(BUILD)/boot_sd64.bin $(BUILD)/boot_sd64.hex
+	$(BUILD)/bin2hex -32 $(BUILD)/boot_sd32.bin $(BUILD)/boot_sd32.hex
+	$(BUILD)/bin2hex -64 $(BUILD)/worker64.bin  $(BUILD)/worker64.hex
+	$(BUILD)/bin2hex -32 $(BUILD)/worker32.bin  $(BUILD)/worker32.hex
+	$(BUILD)/bin2hex -64 $(BUILD)/mayncos64.bin $(BUILD)/mayncos64.hex
+	$(BUILD)/bin2hex -32 $(BUILD)/mayncos32.bin $(BUILD)/mayncos32.hex
 
 config: $(BUILD)/mayn_cfg
 	$(BUILD)/mayn_cfg -i
@@ -142,7 +160,7 @@ test-rtl: all forth rtl
 	@echo "--- RTL Sim: MAYN-Forth on Silicon! ---"
 	@printf ': SQUARE DUP * ;\n6 SQUARE . CR\n-42 . CR\nBYE\n' | cat $(FORTH32_SRCS) - | $(BUILD)/mayn32_rtl $(BUILD)/forth32.bin
 
-MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv
+MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv
 
 rtl-mp: | $(BUILD)
 	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 --Mdir $(BUILD)/verilator_mp32 \

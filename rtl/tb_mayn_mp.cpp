@@ -41,12 +41,16 @@ int main(int argc, char **argv) {
 
     Vmayn_mp_soc *dut = new Vmayn_mp_soc;
     dut->clk = 0;
+    dut->pix_clk = 0;
     dut->rst_n = 0;
     dut->load_we = 0;
     dut->load_core = 0;
     dut->load_addr = 0;
     dut->load_wdata = 0;
     dut->uart_rx_data = 0;
+    dut->ps2_clk = 1;
+    dut->ps2_data = 1;
+    dut->sd_miso = 1;
 
     // Load each core's binary while in reset
     for (int c = 0; c < 4; c++) {
@@ -60,8 +64,8 @@ int main(int argc, char **argv) {
             dut->load_core = c;
             dut->load_addr = addr++;
             dut->load_wdata = bswap_word(w);
-            dut->clk = 0; dut->eval();
-            dut->clk = 1; dut->eval();
+            dut->clk = 0; dut->pix_clk = 0; dut->eval();
+            dut->clk = 1; dut->pix_clk = 1; dut->eval();
         }
         fclose(f);
     }
@@ -74,6 +78,7 @@ int main(int argc, char **argv) {
     uint64_t cycles = 0;
     while (!dut->all_halted && cycles < max_cycles) {
         dut->clk = 0;
+        dut->pix_clk = 0;
         dut->eval();
 
         if (dut->uart_rx_req) {
@@ -88,6 +93,7 @@ int main(int argc, char **argv) {
         }
 
         dut->clk = 1;
+        dut->pix_clk = 1;
         dut->eval();
         cycles++;
     }

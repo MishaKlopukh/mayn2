@@ -13,6 +13,11 @@
 `define MAYN_CFG_HAS_LOCAL_MUL  1'b1
 `define MAYN_CFG_PIPE_LOCAL_MUL 1'b1
 `define MAYN_CFG_FPU_HALF_CLK   1'b1
+`define MAYN_CFG_HAS_FB         1'b1
+`define MAYN_CFG_HAS_PS2        1'b1
+`define MAYN_CFG_HAS_SD         1'b1
+`define MAYN_CFG_BOOT_HEX       "build/boot_sd64.hex"
+`define MAYN_CFG_WORKER_HEX     "build/worker64.hex"
 `define MAYN_CFG_CLK_HZ         109_000_000
 
 // Peripheral & Expansion Module Counts
