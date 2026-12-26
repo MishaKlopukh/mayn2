@@ -139,8 +139,12 @@ module mayn32_core (
 
                         if (mem_rdata[31]) begin
                             // 32-bit single-word instruction (DST:12, SRC:12)
-                            dst_q     <= {{20{mem_rdata[23]}}, mem_rdata[23:12]};
-                            src_q     <= {{20{mem_rdata[11]}}, mem_rdata[11:0]};
+                            dst_q     <= (mem_rdata[30:28] == 3'd0)
+                                       ? {20'd0, mem_rdata[23:12]}
+                                       : {{20{mem_rdata[23]}}, mem_rdata[23:12]};
+                            src_q     <= ((mem_rdata[27:25] == 3'd0) && mem_rdata[24])
+                                       ? {20'd0, mem_rdata[11:0]}
+                                       : {{20{mem_rdata[11]}}, mem_rdata[11:0]};
                             ip_next_q <= regs[0] + 32'd1;
                             state     <= mem_rdata[24] ? S_READ_SRC : S_WRITEBACK;
                         end else begin

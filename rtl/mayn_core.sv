@@ -77,8 +77,12 @@ module mayn_core #(
             assign dec_drs      = imem_rdata[62:60];
             assign dec_srs      = imem_rdata[59:57];
             assign dec_lit      = imem_rdata[56];
-            assign dec_dst1     = {{40{imem_rdata[55]}}, imem_rdata[55:32]};
-            assign dec_src1     = {{32{imem_rdata[31]}}, imem_rdata[31:0]};
+            // SWI absolute memory addresses use the full unsigned field.
+            // Base-relative offsets and immediate values remain signed.
+            wire dst_fill = imem_rdata[55] && (dec_drs != 3'd0);
+            wire src_fill = imem_rdata[31] && ((dec_srs != 3'd0) || !dec_lit);
+            assign dec_dst1     = {{40{dst_fill}}, imem_rdata[55:32]};
+            assign dec_src1     = {{32{src_fill}}, imem_rdata[31:0]};
             assign dec_dst0     = {{8{imem_rdata[55]}},  imem_rdata[55:0]};
             assign dec_reg_src1 = (dec_srs == 3'd0) && (imem_rdata[31:3] == 29'd0);
         end else begin : gen_dec32
@@ -86,8 +90,10 @@ module mayn_core #(
             assign dec_drs      = imem_rdata[30:28];
             assign dec_srs      = imem_rdata[27:25];
             assign dec_lit      = imem_rdata[24];
-            assign dec_dst1     = {{20{imem_rdata[23]}}, imem_rdata[23:12]};
-            assign dec_src1     = {{20{imem_rdata[11]}}, imem_rdata[11:0]};
+            wire dst_fill = imem_rdata[23] && (dec_drs != 3'd0);
+            wire src_fill = imem_rdata[11] && ((dec_srs != 3'd0) || !dec_lit);
+            assign dec_dst1     = {{20{dst_fill}}, imem_rdata[23:12]};
+            assign dec_src1     = {{20{src_fill}}, imem_rdata[11:0]};
             assign dec_dst0     = {{8{imem_rdata[23]}},  imem_rdata[23:0]};
             assign dec_reg_src1 = (dec_srs == 3'd0) && (imem_rdata[11:3] == 9'd0);
         end

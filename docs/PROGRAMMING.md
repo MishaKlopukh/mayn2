@@ -8,6 +8,8 @@ This guide covers writing software for MAYN across all four programming layers: 
 
 `mayn_as` is a macro & optimizing assembler targeting both 64-bit (default) and 32-bit (`-32`) MAYN binaries.
 
+SWI operands are context-extended: unbased absolute memory addresses use the complete unsigned encoded fields, while base-relative offsets and immediate values remain signed. This makes all `0x000..0xFFF` compact absolute memory addresses available on MAYN32.
+
 ### Core Syntax
 ```asm
 .org 0

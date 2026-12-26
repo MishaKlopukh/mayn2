@@ -64,8 +64,12 @@ while IP != 0 {
     { SWI[1], DRS[3], SRS[3], LIT[1], DST[12], SRC[12] } <- MEM{IP}
 
     SWI == 1 ?? {
-        DST[32] := sign_extend(DST[12])
-        SRC[32] := sign_extend(SRC[12])
+        DST[32] := DRS == 0
+            ? zero_extend(DST[12])
+            : sign_extend(DST[12])
+        SRC[32] := SRS == 0 && LIT == 1
+            ? zero_extend(SRC[12])
+            : sign_extend(SRC[12])
     } : {
         DST[32] := sign_extend({DST[12], SRC[12]}[24])
         IP[32] <- IP[32] + 1
@@ -99,3 +103,5 @@ Same as MAYN64 (`docs/ISA.md`), except:
 - `<NUMBER>` parsed as 32-bit signed/unsigned cell (`int[32]`)
 - `->` / `<-` emit 32-bit single-word (`SWI = 1`, `DST:12`, `SRC:12`)
 - `=>` / `<=` emit 64-bit double-word (`SWI = 0`, `DST:24`, `SRC:32`)
+
+For an SWI, unbased absolute memory addresses use the complete unsigned 12-bit range `0x000..0xFFF`. Base-relative offsets and immediate values—including direct control-flow targets—remain signed (`-2048..2047`). Distant targets use IP-relative SWIs when reachable or DWIs.

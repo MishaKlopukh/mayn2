@@ -1,0 +1,4 @@
+// Absolute memory operands remain SWIs; the unsigned jump promotes to DWI.
+123 -> 0xFFFFFF
+#0xFFFFFFFF -> RA
+0xFFFFFFFF ~> IP

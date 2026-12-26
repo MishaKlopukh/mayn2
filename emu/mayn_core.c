@@ -52,8 +52,12 @@ int mayn_core_step(mayn_core_t *c) {
     mayn_word_t dst, src;
 
     if (swi) {
-        dst = (mayn_word_t)((mayn_sword_t)(word0 << 8) >> 40);
-        src = (mayn_word_t)(mayn_sword_t)(int32_t)(word0 & 0xFFFFFFFFULL);
+        mayn_word_t dst_field = (word0 >> 32) & 0xFFFFFFULL;
+        mayn_word_t src_field = word0 & 0xFFFFFFFFULL;
+        dst = drs ? (mayn_word_t)((mayn_sword_t)(dst_field << 40) >> 40) : dst_field;
+        src = (!srs && lit)
+            ? src_field
+            : (mayn_word_t)(mayn_sword_t)(int32_t)src_field;
         ip += 1;
     } else {
         dst = (mayn_word_t)((mayn_sword_t)(word0 << 8) >> 8);
@@ -70,8 +74,12 @@ int mayn_core_step(mayn_core_t *c) {
     mayn_word_t dst, src;
 
     if (swi) {
-        dst = (mayn_word_t)((mayn_sword_t)(word0 << 8) >> 20);
-        src = (mayn_word_t)((mayn_sword_t)(word0 << 20) >> 20);
+        mayn_word_t dst_field = (word0 >> 12) & 0xFFFU;
+        mayn_word_t src_field = word0 & 0xFFFU;
+        dst = drs ? (mayn_word_t)((mayn_sword_t)(dst_field << 20) >> 20) : dst_field;
+        src = (!srs && lit)
+            ? src_field
+            : (mayn_word_t)((mayn_sword_t)(src_field << 20) >> 20);
         ip += 1;
     } else {
         dst = (mayn_word_t)((mayn_sword_t)(word0 << 8) >> 8);

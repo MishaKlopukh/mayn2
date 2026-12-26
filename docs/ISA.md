@@ -64,8 +64,12 @@ while IP != 0 {
     { SWI[1], DRS[3], SRS[3], LIT[1], DST[24], SRC[32] } <- MEM{IP}
 
     SWI == 1 ?? {
-        DST[64] := sign_extend(DST[24])
-        SRC[64] := sign_extend(SRC[32])
+        DST[64] := DRS == 0
+            ? zero_extend(DST[24])
+            : sign_extend(DST[24])
+        SRC[64] := SRS == 0 && LIT == 1
+            ? zero_extend(SRC[32])
+            : sign_extend(SRC[32])
     } : {
         DST[64] := sign_extend({DST[24], SRC[32]}[56])
         IP[64] <- IP[64] + 1
@@ -92,6 +96,8 @@ while IP != 0 {
 
 } loop
 ```
+
+For an SWI, unbased absolute destinations use the complete unsigned 24-bit field and unbased indirect sources use the complete unsigned 32-bit field. Base-relative offsets and all immediate values, including control-flow targets, remain signed. DWI extension is unchanged.
 
 ## Assembly Syntax
 

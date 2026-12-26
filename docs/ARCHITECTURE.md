@@ -32,18 +32,29 @@ Every instruction is either a **Single-Word Instruction (SWI, `swi = 1`)** or a 
   - `[62:60]` `drs` (3-bit destination base register selector; `0` = none, `1..7` = `regs[~drs]`)
   - `[59:57]` `srs` (3-bit source base register selector; `0` = none, `1..7` = `regs[~srs]`)
   - `[56]` `lit` (`0` = move effective address/immediate `src_eff`, `1` = load memory/register at `src_eff`)
-  - `[55:32]` `dst` (24-bit signed offset)
-  - `[31:0]` `src` (32-bit signed offset)
+  - `[55:32]` `dst` (24-bit unsigned absolute address or signed relative offset)
+  - `[31:0]` `src` (32-bit context-extended operand)
 - **DWI (`bit 63 = 0`, 2 words):**
   - Word 0: `[63]=0`, `[62:60]=drs`, `[59:57]=srs`, `[56]=lit`, `[55:0]=dst` (56-bit signed offset)
   - Word 1: `[63:0]=src` (full 64-bit value/offset)
 
 ### MAYN32 (`XLEN = 32`)
 - **SWI (`bit 31 = 1`, 1 word):**
-  - `[31]=1`, `[30:28]=drs`, `[27:25]=srs`, `[24]=lit`, `[23:12]=dst` (12-bit signed), `[11:0]=src` (12-bit signed)
+  - `[31]=1`, `[30:28]=drs`, `[27:25]=srs`, `[24]=lit`, `[23:12]=dst` (12-bit unsigned absolute address or signed relative offset), `[11:0]=src` (12-bit context-extended operand)
 - **DWI (`bit 31 = 0`, 2 words):**
   - Word 0: `[31]=0`, `[30:28]=drs`, `[27:25]=srs`, `[24]=lit`, `[23:0]=dst` (24-bit signed)
   - Word 1: `[31:0]=src` (full 32-bit value/offset)
+
+### SWI Contextual Extension
+
+SWI fields use all encoded bits for compact absolute addressing while retaining signed base-relative offsets:
+
+- An unbased destination (`drs = 0`) is zero-extended; a based destination is sign-extended before adding its base register.
+- An unbased indirect source (`lit = 1`, `srs = 0`) is zero-extended; a based source offset is sign-extended.
+- An ordinary unbased immediate remains sign-extended.
+- DWI extension rules are unchanged.
+
+Consequently MAYN32 directly addresses every memory word in `0x000..0xFFF` with an SWI, rather than only `0x000..0x7FF`. MAYN64 similarly exposes the full 24-bit absolute destination and 32-bit absolute indirect-source fields. For example, `#0xFFF ~> RA` and `RA ~> 0xFFF` are single-word MAYN32 instructions, while `#FP-1 ~> RA`, `-1 ~> RA`, and immediate control-flow targets retain signed semantics. A target outside the signed source range uses an IP-relative SWI when reachable or a DWI.
 
 ### Core Shadow Registers (`0x0000..0x0007`)
 

@@ -34,6 +34,7 @@
 
 - Prefix source with `#` for indirect (`MEM[src]`) or `@` (or omitted) for immediate/literal.
 - Base-relative operands: `REG + <expr>` or `REG - <expr>` (all registers except `SW`).
+- SWI absolute memory operands use the whole unsigned field: 12 bits on MAYN32 and the 24-bit destination/32-bit indirect-source fields on MAYN64. Relative offsets and all immediate values, including control-flow targets, are signed.
 
 ### Labels & Scoping
 

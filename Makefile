@@ -14,7 +14,7 @@ SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/
 
 BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg $(BUILD)/bin2hex
 
-.PHONY: all clean test forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos config boot-hex
+.PHONY: all clean test test-addressing forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos config boot-hex
 
 all: $(BINS)
 
@@ -66,7 +66,17 @@ boot-hex: $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/bin2hex
 config: $(BUILD)/mayn_cfg
 	$(BUILD)/mayn_cfg -i
 
-test: all
+test-addressing: $(BUILD)/mayn_as | $(BUILD)
+	$(CC) $(CFLAGS) -DMAYN_BITS=64 emu/test_absolute.c emu/mayn_core.c -o $(BUILD)/test_absolute64
+	$(CC) $(CFLAGS) -DMAYN_BITS=32 emu/test_absolute.c emu/mayn_core.c -o $(BUILD)/test_absolute32
+	$(BUILD)/test_absolute64
+	$(BUILD)/test_absolute32
+	$(BUILD)/mayn_as -32 -o $(BUILD)/compact_absolute32.bin examples/09_compact_absolute32.masm
+	test `wc -c < $(BUILD)/compact_absolute32.bin` -eq 16
+	$(BUILD)/mayn_as -o $(BUILD)/compact_absolute64.bin examples/09_compact_absolute64.masm
+	test `wc -c < $(BUILD)/compact_absolute64.bin` -eq 32
+
+test: all test-addressing
 	@echo "--- 01_hello (64b & 32b) ---"
 	$(BUILD)/mayn_as -o $(BUILD)/01.bin examples/01_hello.masm
 	$(BUILD)/mayn_emu $(BUILD)/01.bin
