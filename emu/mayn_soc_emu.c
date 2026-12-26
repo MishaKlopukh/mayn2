@@ -38,6 +38,9 @@ typedef struct {
     mayn_word_t period;
     mayn_word_t counter;
     mayn_word_t saved_ip;
+    mayn_word_t fault_vec;
+    mayn_word_t fault_addr;
+    int         faulted;
     int         in_irq;
 } mod_intc_t;
 
@@ -100,13 +103,32 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     }
     if (tile >= TILE_CORE_CTRL_BASE && tile < TILE_CORE_CTRL_BASE + soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile - TILE_CORE_CTRL_BASE];
-        switch (offset & 7) {
+        switch (offset & 15) {
             case 0: *val = (mayn_word_t)(t->sw_rst ? 1 : 0); return BUS_OK;
             case 1: *val = (mayn_word_t)(t->core.halted ? 1 : 0); return BUS_OK;
             case 3: *val = t->intc.pend; return BUS_OK;
             case 4: *val = t->intc.vec; return BUS_OK;
             case 5: *val = t->intc.enable; return BUS_OK;
             case 6: *val = t->load_addr; return BUS_OK;
+            case 8: *val = 0x4D534F43u; return BUS_OK; /* "MSOC" topology magic */
+            case 9:
+                *val = (mayn_word_t)((soc->n_cores & 0xFFu) |
+                       ((soc->n_mailboxes & 0xFFu) << 8) |
+                       ((soc->n_uarts & 0xFFu) << 16) |
+                       ((soc->n_blks & 0xFFu) << 24));
+                return BUS_OK;
+            case 10:
+                *val = (mayn_word_t)((soc->n_divs & 0xFFu) |
+                       ((soc->n_fpus & 0xFFu) << 8) |
+                       ((soc->n_xalus & 0xFFu) << 16) |
+                       (7u << 24)); /* bit0=DMA, bit1=FB, bit2=PS2 */
+                return BUS_OK;
+            case 11: *val = soc->shared_sram.cells; return BUS_OK;
+            case 12: *val = t->local_cells; return BUS_OK;
+            case 13:
+                *val = (mayn_word_t)(((uint32_t)soc->fb.width & 0xFFFFu) |
+                       (((uint32_t)soc->fb.height & 0xFFFFu) << 16));
+                return BUS_OK;
             default: *val = 0; return BUS_OK;
         }
     }
@@ -249,6 +271,7 @@ static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, 
                 case 2: *val = t->intc.pend; return BUS_OK;
                 case 3: *val = t->intc.period; return BUS_OK;
                 case 5: *val = t->intc.saved_ip; return BUS_OK;
+                case 7: *val = t->intc.fault_addr; return BUS_OK;
                 default: *val = 0; return BUS_OK;
             }
         }
@@ -261,7 +284,10 @@ static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, 
 
     mayn_word_t win_idx = (addr / soc->win_size) - 1;
     if (win_idx >= MUXER_WINDOWS || !(t->muxer.win[win_idx].ctrl & 1)) {
-        fprintf(stderr, "mayn_soc_emu: [core %u] unmapped window read addr=0x%" MAYN_PRIx "\n", core_id, addr);
+        t->intc.fault_addr = addr;
+        t->intc.faulted = 1;
+        if (!t->intc.fault_vec)
+            fprintf(stderr, "mayn_soc_emu: [core %u] unmapped window read addr=0x%" MAYN_PRIx "\n", core_id, addr);
         return BUS_ERR;
     }
     mayn_word_t offset = t->muxer.win[win_idx].base + (addr % soc->win_size);
@@ -289,6 +315,7 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
                     t->intc.in_irq = 0;
                     if (val != 0) t->core.regs[0] = val;
                     return BUS_OK;   /* atomic RP-preserving RETI */
+                case 7: t->intc.fault_vec = val; return BUS_OK;
                 default: return BUS_OK;
             }
         }
@@ -301,7 +328,10 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
 
     mayn_word_t win_idx = (addr / soc->win_size) - 1;
     if (win_idx >= MUXER_WINDOWS || !(t->muxer.win[win_idx].ctrl & 1)) {
-        fprintf(stderr, "mayn_soc_emu: [core %u] unmapped window write addr=0x%" MAYN_PRIx "\n", core_id, addr);
+        t->intc.fault_addr = addr;
+        t->intc.faulted = 1;
+        if (!t->intc.fault_vec)
+            fprintf(stderr, "mayn_soc_emu: [core %u] unmapped window write addr=0x%" MAYN_PRIx "\n", core_id, addr);
         return BUS_ERR;
     }
     mayn_word_t offset = t->muxer.win[win_idx].base + (addr % soc->win_size);
@@ -490,7 +520,17 @@ int main(int argc, char **argv) {
                 t->intc.in_irq = 1;
                 t->core.regs[0] = t->intc.vec;
             }
-            if (mayn_core_step(&t->core)) active = 1;
+            if (mayn_core_step(&t->core)) {
+                active = 1;
+            } else if (t->intc.faulted && t->intc.fault_vec != 0) {
+                /* Hardware fault trap: deliver to kernel instead of halting the machine! */
+                t->intc.faulted = 0;
+                t->intc.saved_ip = t->core.regs[0];
+                t->intc.in_irq = 1;
+                t->core.halted = 0;
+                t->core.regs[0] = t->intc.fault_vec;
+                active = 1;
+            }
         }
         ticks++;
         if (!active) break;
@@ -504,6 +544,13 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0; i < n_cores; i++) {
             fprintf(stderr, "=== Core %u ===\n", i);
             mayn_core_dump(&soc->tiles[i].core);
+            fprintf(stderr, "INTC: vec=0x%llx en=%llu pend=%llu per=%llu in_irq=%d saved_ip=0x%llx\n",
+                    (unsigned long long)soc->tiles[i].intc.vec,
+                    (unsigned long long)soc->tiles[i].intc.enable,
+                    (unsigned long long)soc->tiles[i].intc.pend,
+                    (unsigned long long)soc->tiles[i].intc.period,
+                    soc->tiles[i].intc.in_irq,
+                    (unsigned long long)soc->tiles[i].intc.saved_ip);
         }
         fprintf(stderr, "Total ticks: %llu\n", (unsigned long long)ticks);
     }
