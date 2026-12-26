@@ -59,7 +59,9 @@ typedef struct {
     mod_sram_t    shared_sram;
     mod_mailbox_t mailboxes[MAX_MAILBOXES];
     uint32_t      n_mailboxes;
-    mod_blk_t     blk;
+    uint32_t      n_uarts;
+    mod_blk_t     blks[MAX_COMP_TILES];
+    uint32_t      n_blks;
     mod_dma_t     dma;
     mod_div_t     divs[MAX_COMP_TILES];
     uint32_t      n_divs;
@@ -93,7 +95,7 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     if (tile >= TILE_MAILBOX_BASE && tile < TILE_MAILBOX_BASE + soc->n_mailboxes) {
         return mod_mailbox_read(&soc->mailboxes[tile - TILE_MAILBOX_BASE], offset, val);
     }
-    if (tile == TILE_SHARED_UART) {
+    if (tile >= TILE_SHARED_UART && tile < TILE_SHARED_UART + soc->n_uarts) {
         return mod_uart_read(offset, val);
     }
     if (tile >= TILE_CORE_CTRL_BASE && tile < TILE_CORE_CTRL_BASE + soc->n_cores) {
@@ -108,8 +110,8 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
             default: *val = 0; return BUS_OK;
         }
     }
-    if (tile == TILE_BLK_DEV) {
-        return mod_blk_read(&soc->blk, offset, val);
+    if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
+        return mod_blk_read(&soc->blks[tile - TILE_BLK_DEV], offset, val);
     }
     if (tile == TILE_DMA) {
         return mod_dma_read(&soc->dma, offset, val);
@@ -147,7 +149,7 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     if (tile >= TILE_MAILBOX_BASE && tile < TILE_MAILBOX_BASE + soc->n_mailboxes) {
         return mod_mailbox_write(&soc->mailboxes[tile - TILE_MAILBOX_BASE], offset, val);
     }
-    if (tile == TILE_SHARED_UART) {
+    if (tile >= TILE_SHARED_UART && tile < TILE_SHARED_UART + soc->n_uarts) {
         return mod_uart_write(offset, val);
     }
     if (tile >= TILE_CORE_CTRL_BASE && tile < TILE_CORE_CTRL_BASE + soc->n_cores) {
@@ -197,8 +199,8 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
             default: return BUS_OK;
         }
     }
-    if (tile == TILE_BLK_DEV) {
-        return mod_blk_write(&soc->blk, offset, val);
+    if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
+        return mod_blk_write(&soc->blks[tile - TILE_BLK_DEV], offset, val);
     }
     if (tile == TILE_DMA) {
         return mod_dma_write(&soc->dma, offset, val);
@@ -343,6 +345,8 @@ static void usage(const char *prog) {
 int main(int argc, char **argv) {
     uint32_t n_cores = 2;
     uint32_t n_mailboxes = 4;
+    uint32_t n_uarts = 1;
+    uint32_t n_blks = 0;
     uint32_t n_divs = 1;
     uint32_t n_fpus = 1;
     uint32_t n_xalus = 0;
@@ -353,13 +357,14 @@ int main(int argc, char **argv) {
     int dump = 0, trace = 0, gui = 0;
     const char *default_bin = NULL;
     const char *core_bins[MAX_CORES] = {0};
-    const char *blk_path = NULL;
+    const char *blk_paths[MAX_COMP_TILES] = {0};
     const char *save_img_path = NULL;
     const char *fb_out_path = NULL;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) n_cores = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-b") == 0 && i + 1 < argc) n_mailboxes = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "-U") == 0 && i + 1 < argc) n_uarts = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-D") == 0 && i + 1 < argc) n_divs = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-F") == 0 && i + 1 < argc) n_fpus = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-A") == 0 && i + 1 < argc) n_xalus = (uint32_t)strtoul(argv[++i], NULL, 0);
@@ -381,7 +386,10 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) local_cells = (mayn_word_t)strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) shared_cells = (mayn_word_t)strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-w") == 0 && i + 1 < argc) win_size = (mayn_word_t)strtoull(argv[++i], NULL, 0);
-        else if (strcmp(argv[i], "-B") == 0 && i + 1 < argc) blk_path = argv[++i];
+        else if (strcmp(argv[i], "-B") == 0 && i + 1 < argc) {
+            if (n_blks < MAX_COMP_TILES) blk_paths[n_blks++] = argv[++i];
+            else i++;
+        }
         else if (strcmp(argv[i], "-I") == 0 && i + 1 < argc) save_img_path = argv[++i];
         else if (strcmp(argv[i], "-G") == 0) gui = 1;
         else if (strcmp(argv[i], "--fb-out") == 0 && i + 1 < argc) fb_out_path = argv[++i];
@@ -407,9 +415,14 @@ int main(int argc, char **argv) {
     if (!soc) { perror("calloc"); return 1; }
     soc->n_cores = n_cores;
     soc->n_mailboxes = n_mailboxes;
+    if (n_uarts == 0) n_uarts = 1;
+    if (n_uarts > MAX_COMP_TILES) n_uarts = MAX_COMP_TILES;
+    soc->n_uarts = n_uarts;
     soc->win_size = win_size;
     soc->save_img_path = save_img_path;
-    mod_blk_init(&soc->blk, blk_path);
+    if (n_blks == 0) n_blks = 1;
+    soc->n_blks = n_blks;
+    for (uint32_t i = 0; i < n_blks; i++) mod_blk_init(&soc->blks[i], blk_paths[i]);
     mod_dma_init(&soc->dma);
     if (n_divs > MAX_COMP_TILES) n_divs = MAX_COMP_TILES;
     if (n_fpus > MAX_COMP_TILES) n_fpus = MAX_COMP_TILES;
@@ -497,7 +510,7 @@ int main(int argc, char **argv) {
 
     for (uint32_t i = 0; i < n_cores; i++) free(soc->tiles[i].local_ram);
     mod_fb_close(&soc->fb);
-    mod_blk_close(&soc->blk);
+    for (uint32_t i = 0; i < soc->n_blks; i++) mod_blk_close(&soc->blks[i]);
     mod_sram_free(&soc->shared_sram);
     free(soc);
     return 0;
