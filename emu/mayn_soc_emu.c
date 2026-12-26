@@ -129,6 +129,7 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
                 *val = (mayn_word_t)(((uint32_t)soc->fb.width & 0xFFFFu) |
                        (((uint32_t)soc->fb.height & 0xFFFFu) << 16));
                 return BUS_OK;
+            case 14: *val = soc->win_size; return BUS_OK;
             default: *val = 0; return BUS_OK;
         }
     }
@@ -213,10 +214,10 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
             case 2: t->intc.pend |= val; return BUS_OK;
             case 4: t->intc.vec = val; return BUS_OK;
             case 5: t->intc.enable = val; return BUS_OK;
-            case 6: t->load_addr = val & 0xFFFF; return BUS_OK;
+            case 6: t->load_addr = val & (t->local_cells - 1); return BUS_OK;
             case 7:
                 if (t->load_addr < t->local_cells) t->local_ram[t->load_addr] = val;
-                t->load_addr = (t->load_addr + 1) & 0xFFFF;
+                t->load_addr = (t->load_addr + 1) & (t->local_cells - 1);
                 return BUS_OK;
             default: return BUS_OK;
         }
@@ -380,9 +381,15 @@ int main(int argc, char **argv) {
     uint32_t n_divs = 1;
     uint32_t n_fpus = 1;
     uint32_t n_xalus = 0;
+#if MAYN_BITS == 32
     mayn_word_t local_cells = 65536;
-    mayn_word_t shared_cells = 65536;
-    mayn_word_t win_size = 65536;
+    mayn_word_t shared_cells = 262144;
+    mayn_word_t win_size = 524288;   /* 512Kw (0x80000 = 2 MB) per window */
+#else
+    mayn_word_t local_cells = 262144; /* 256Kw (2 MB) per-core local RAM */
+    mayn_word_t shared_cells = 4194304; /* 4Mw (32 MB) default Shared RAM */
+    mayn_word_t win_size = 1048576;  /* 1Mw (0x100000 = 8 MB) per window */
+#endif
     uint64_t max_cycles = 0;
     int dump = 0, trace = 0, gui = 0;
     const char *default_bin = NULL;

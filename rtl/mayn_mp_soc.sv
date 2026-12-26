@@ -61,7 +61,8 @@ module mayn_mp_soc #(
     input  logic [15:0]     load_addr,
     input  logic [XLEN-1:0] load_wdata
 );
-    localparam logic [XLEN-1:0] WIN_SIZE = XLEN'(32'h10000);
+    localparam int WIN_BITS = (XLEN == 64) ? 20 : 19;
+    localparam logic [XLEN-1:0] WIN_SIZE = XLEN'(1) << WIN_BITS;
 
     // Per-core signals
     logic [N_CORES-1:0] core_halted;
@@ -357,8 +358,8 @@ module mayn_mp_soc #(
             wire d_remote = dmem_valid[c] && (dmem_addr[c] >= WIN_SIZE);
             wire i_remote = imem_valid[c] && (imem_addr[c] >= WIN_SIZE);
 
-            wire [18:0] r_addr = d_remote ? dmem_addr[c][18:0] : imem_addr[c][18:0];
-            wire [2:0]  r_win  = r_addr[18:16] - 3'd1;
+            wire [WIN_BITS+2:0] r_addr = d_remote ? dmem_addr[c][WIN_BITS+2:0] : imem_addr[c][WIN_BITS+2:0];
+            wire [2:0]          r_win  = r_addr[WIN_BITS+2:WIN_BITS] - 3'd1;
 
             assign rem_req[c]     = (d_remote || i_remote) && win_valid[c][r_win];
             assign rem_is_dmem[c] = d_remote;
