@@ -4,11 +4,18 @@
 [soc]
 board        = "basys3"
 xlen         = 32
-cores        = 6
 lram_words   = 4096
 shram_words  = 4096
 local_mul    = "comb"
 fpu_half_clk = true
+
+[[core]]
+type  = "mayn_core"
+count = 1
+
+[[core]]
+type  = "mayn_core_small"
+count = 5
 
 [modules]
 mbox       = 4

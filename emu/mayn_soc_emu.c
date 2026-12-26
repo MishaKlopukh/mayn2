@@ -59,6 +59,7 @@ typedef struct {
 typedef struct {
     core_tile_t   tiles[MAX_CORES];
     uint32_t      n_cores;
+    uint64_t      small_core_mask;
     mod_sram_t    shared_sram;
     mod_mailbox_t mailboxes[MAX_MAILBOXES];
     uint32_t      n_mailboxes;
@@ -130,6 +131,7 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
                        (((uint32_t)soc->fb.height & 0xFFFFu) << 16));
                 return BUS_OK;
             case 14: *val = soc->win_size; return BUS_OK;
+            case 15: *val = (mayn_word_t)soc->small_core_mask; return BUS_OK;
             default: *val = 0; return BUS_OK;
         }
     }
@@ -381,6 +383,7 @@ int main(int argc, char **argv) {
     uint32_t n_divs = 1;
     uint32_t n_fpus = 1;
     uint32_t n_xalus = 0;
+    uint64_t small_core_mask = 0;
 #if MAYN_BITS == 32
     mayn_word_t local_cells = 65536;
     mayn_word_t shared_cells = 262144;
@@ -412,6 +415,7 @@ int main(int argc, char **argv) {
             while (fgets(ln, sizeof(ln), cf)) {
                 unsigned long v = 0;
                 if (sscanf(ln, "N_CORES=%lu", &v) == 1) n_cores = (uint32_t)v;
+                else if (!strncmp(ln, "SMALL_CORE_MASK=", 16)) small_core_mask = strtoull(ln + 16, NULL, 0);
                 else if (sscanf(ln, "SHRAM_WORDS=%lu", &v) == 1 && v >= 4096) shared_cells = (mayn_word_t)v;
                 else if (sscanf(ln, "MOD_mbox=%lu", &v) == 1) n_mailboxes = (uint32_t)v;
                 else if (sscanf(ln, "MOD_div=%lu", &v) == 1) n_divs = (uint32_t)v;
@@ -451,6 +455,7 @@ int main(int argc, char **argv) {
     soc_t *soc = calloc(1, sizeof(soc_t));
     if (!soc) { perror("calloc"); return 1; }
     soc->n_cores = n_cores;
+    soc->small_core_mask = small_core_mask;
     soc->n_mailboxes = n_mailboxes;
     if (n_uarts == 0) n_uarts = 1;
     if (n_uarts > MAX_COMP_TILES) n_uarts = MAX_COMP_TILES;

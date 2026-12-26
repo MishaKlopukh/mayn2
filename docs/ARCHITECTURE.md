@@ -109,7 +109,7 @@ Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts th
 | `0x100` | **Shared SRAM** | Both | `0x0000..0xFFFE`: Shared word RAM. `0xFFFF`: Hardware atomic test-and-set `LOCK` (read returns old value & sets `1`; write `0` releases). |
 | `0x200..0x207` | **Mailboxes** | Both | `0x00`: `TX` (W: push word, stalls if full), `0x01`: `RX` (R: pop word, stalls if empty), `0x02`: `STATUS` (R: `[15:0]` = fill count, `bit 16` = empty, `bit 17` = full). 64-entry FWFT FIFO per mailbox. |
 | `0x300` | **Shared UART** | Both | `0x00`: `TX` (W), `0x01`: `RX` (R), `0x02`: `STATUS` (R). Allows worker cores to print to console. |
-| `0x380..0x38F` | **Core Control & IPI** (`0x380 + k`) | Both | `0x00`: `CORE_RST` (R/W: `1`=reset, `0`=boot), `0x01`: `CORE_HALTED` (R), `0x02`: `CORE_IPI` (W: ORs bitmask into core `k`'s `INT_PEND`), `0x03`: `CORE_INT_PEND` (R), `0x04`: `CORE_INT_VEC` (R/W), `0x05`: `CORE_INT_EN` (R/W), `0x06`: `CORE_LOAD_ADDR` (R/W), `0x07`: `CORE_LOAD_DATA` (W: writes core `k` LRAM & auto-increments). |
+| `0x380..0x38F` | **Core Control & IPI** (`0x380 + k`) | Both | `0x00`: `CORE_RST` (R/W: `1`=reset, `0`=boot), `0x01`: `CORE_HALTED` (R), `0x02`: `CORE_IPI` (W), `0x03..0x05`: remote INTC, `0x06..0x07`: LRAM loader, `0x08..0x0E`: topology, `0x0F`: `SMALL_CORE_MASK` (bit `k` identifies `mayn_core_small`). |
 | `0x400` | **Storage** | Both | **Emu (`mod_blk`, high-level LBA):** `0x00`: `BLK_LBA` (R/W), `0x01`: `BLK_CMD` (W: `1`=READ, `2`=WRITE), `0x02`: `BLK_STATUS` (R: `0`=OK), `0x03`: `BLK_COUNT` (R), `0x100..0x1FF`: 256-word block buffer. **RTL (`mayn_spi_sd`, raw MicroSD SPI):** `0x00`: `SD_STATUS`, `0x01`: `SD_CS`, `0x02`: `SD_CLKDIV`, `0x03`: `SD_XFER` (8-bit Mode-0 SPI, stalls on read until done), `0x100..0x17F`: 512B sector buffer. |
 | `0x500` | **DMA Engine** | Both | `0x00`: `DMA_SRC`, `0x01`: `DMA_DST`, `0x02`: `DMA_LEN`, `0x03`: `DMA_VAL` (fill value), `0x04`: `DMA_CTRL` (`1`=COPY, `2`=FILL), `0x05`: `DMA_STATUS` (`0`=idle, `1`=busy). Runs autonomously on idle Shared SRAM cycles. |
 | `0x600..0x607` | **Divider** | Both | `0x00`: `DIV_A`, `0x01`: `DIV_B`, `0x04`: `UDIV`, `0x05`: `UMOD`, `0x06`: `SDIV`, `0x07`: `SMOD`. Iterative radix-2 in RTL (stalls `ready` until done). Up to 8 instances (`-D` in emu, `N_DIV` in RTL). |
@@ -122,6 +122,8 @@ Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts th
 ---
 
 ## 6. Boot & Multi-Core Bring-Up Architecture
+
+`mayn_mp_soc` supports heterogeneous cores through `SMALL_CORE_MASK`: a clear bit instantiates the standard pipelined `mayn_core`, while a set bit instantiates the compact sequential `mayn_core_small`. Both have the same MAYN32/MAYN64 ISA, memory map, interrupt behavior, and split-bus interface, so binaries are portable between them. Software can read Core Control offset `0x0F` to prefer latency-sensitive work on standard cores and background or throughput-parallel work on compact cores.
 
 1. **Hardware Reset Vector:** On reset release, every core fetches word `0` of its private LRAM. If word `0 == 0`, the core enters `S_HALT`; otherwise `IP <= lram[0]` and execution begins.
 2. **Three FPGA Boot Modes** (configurable in `soc/*.toml` or `mayn_cfg --boot`):

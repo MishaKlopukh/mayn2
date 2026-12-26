@@ -54,6 +54,14 @@ static int win_addr(int w) { return (w + 1) * 0x10000; }
 #define CCTRL_INT_EN      5
 #define CCTRL_LOAD_ADDR   6
 #define CCTRL_LOAD_DATA   7
+#define CCTRL_TOPO_MAGIC  8
+#define CCTRL_TOPO_COUNTS 9
+#define CCTRL_TOPO_ACCEL  10
+#define CCTRL_SHRAM_WORDS 11
+#define CCTRL_LRAM_WORDS  12
+#define CCTRL_FB_DIMS     13
+#define CCTRL_WIN_SIZE    14
+#define CCTRL_SMALL_MASK  15
 
 /* Framebuffer constants */
 #define FB_W              256

@@ -16,6 +16,7 @@ module mayn_mp_soc #(
     parameter int N_DIV          = 1,
     parameter int N_FPU          = 1,
     parameter int N_XALU         = 0,
+    parameter logic [N_CORES-1:0] SMALL_CORE_MASK = '0,
     parameter bit HAS_LOCAL_MUL  = 1'b1,
     parameter bit PIPE_LOCAL_MUL = 1'b0,
     parameter bit FPU_HALF_CLK   = 1'b0,
@@ -147,28 +148,53 @@ module mayn_mp_soc #(
             wire             core_irq_req  = !int_in_irq && (int_vec != '0) && ((int_pend & int_enable) != '0);
             logic            core_reti_req;
 
-            mayn_core #(.XLEN(XLEN)) u_core (
-                .clk          (clk),
-                .rst_n        (core_rst_n),
-                .halted       (core_halted[c]),
-                .imem_valid   (imem_valid[c]),
-                .imem_addr    (imem_addr[c]),
-                .imem_rdata   (imem_rdata[c]),
-                .imem_ready   (imem_ready[c]),
-                .dmem_valid   (dmem_valid[c]),
-                .dmem_we      (dmem_we[c]),
-                .dmem_addr    (dmem_addr[c]),
-                .dmem_wdata   (dmem_wdata[c]),
-                .dmem_rdata   (dmem_rdata[c]),
-                .dmem_ready   (dmem_ready[c]),
-                .irq_req      (core_irq_req),
-                .irq_vec      (int_vec),
-                .irq_ack      (core_irq_ack),
-                .irq_saved_ip (core_irq_saved_ip),
-                .reti_req     (core_reti_req),
-                .reti_pc      (dmem_wdata[c]),
-                .dbg_regs     (dbg_unused)
-            );
+            if (SMALL_CORE_MASK[c]) begin : gen_small_impl
+                mayn_core_small #(.XLEN(XLEN)) u_core (
+                    .clk          (clk),
+                    .rst_n        (core_rst_n),
+                    .halted       (core_halted[c]),
+                    .imem_valid   (imem_valid[c]),
+                    .imem_addr    (imem_addr[c]),
+                    .imem_rdata   (imem_rdata[c]),
+                    .imem_ready   (imem_ready[c]),
+                    .dmem_valid   (dmem_valid[c]),
+                    .dmem_we      (dmem_we[c]),
+                    .dmem_addr    (dmem_addr[c]),
+                    .dmem_wdata   (dmem_wdata[c]),
+                    .dmem_rdata   (dmem_rdata[c]),
+                    .dmem_ready   (dmem_ready[c]),
+                    .irq_req      (core_irq_req),
+                    .irq_vec      (int_vec),
+                    .irq_ack      (core_irq_ack),
+                    .irq_saved_ip (core_irq_saved_ip),
+                    .reti_req     (core_reti_req),
+                    .reti_pc      (dmem_wdata[c]),
+                    .dbg_regs     (dbg_unused)
+                );
+            end else begin : gen_default_impl
+                mayn_core #(.XLEN(XLEN)) u_core (
+                    .clk          (clk),
+                    .rst_n        (core_rst_n),
+                    .halted       (core_halted[c]),
+                    .imem_valid   (imem_valid[c]),
+                    .imem_addr    (imem_addr[c]),
+                    .imem_rdata   (imem_rdata[c]),
+                    .imem_ready   (imem_ready[c]),
+                    .dmem_valid   (dmem_valid[c]),
+                    .dmem_we      (dmem_we[c]),
+                    .dmem_addr    (dmem_addr[c]),
+                    .dmem_wdata   (dmem_wdata[c]),
+                    .dmem_rdata   (dmem_rdata[c]),
+                    .dmem_ready   (dmem_ready[c]),
+                    .irq_req      (core_irq_req),
+                    .irq_vec      (int_vec),
+                    .irq_ack      (core_irq_ack),
+                    .irq_saved_ip (core_irq_saved_ip),
+                    .reti_req     (core_reti_req),
+                    .reti_pc      (dmem_wdata[c]),
+                    .dbg_regs     (dbg_unused)
+                );
+            end
 
             // Local SRAM (true synchronous dual-port BRAM: infers RAMB36E1 / DP16KD!)
             localparam int LAW = $clog2(LOCAL_WORDS);
@@ -315,6 +341,7 @@ module mayn_mp_soc #(
                     4'hC: cctrl_rdata[c] = XLEN'(LOCAL_WORDS);
                     4'hD: cctrl_rdata[c] = XLEN'(256 | (192 << 16));
                     4'hE: cctrl_rdata[c] = WIN_SIZE;
+                    4'hF: cctrl_rdata[c] = XLEN'(SMALL_CORE_MASK);
                     default: cctrl_rdata[c] = '0;
                 endcase
             end

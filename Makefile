@@ -14,7 +14,7 @@ SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/
 
 BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg $(BUILD)/bin2hex
 
-.PHONY: all clean test test-addressing forth os-image rtl rtl-mp test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos config boot-hex
+.PHONY: all clean test test-addressing forth os-image rtl rtl-mp rtl-mixed test-forth test-forth-soc test-asm test-nc test-os test-rtl test-rtl-mp test-rtl-mixed test-dma-intc test-div-fpu test-gui run-gui test-cc test-cos run-cos config boot-hex
 
 all: $(BINS)
 
@@ -170,7 +170,7 @@ test-rtl: all forth rtl
 	@echo "--- RTL Sim: MAYN-Forth on Silicon! ---"
 	@printf ': SQUARE DUP * ;\n6 SQUARE . CR\n-42 . CR\nBYE\n' | cat $(FORTH32_SRCS) - | $(BUILD)/mayn32_rtl $(BUILD)/forth32.bin
 
-MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv
+MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv
 
 rtl-mp: | $(BUILD)
 	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 --Mdir $(BUILD)/verilator_mp32 \
@@ -180,11 +180,31 @@ rtl-mp: | $(BUILD)
 		-CFLAGS "-DMAYN_XLEN=64" --top-module mayn_mp_soc \
 		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn64_mp_rtl
 
+rtl-mixed: | $(BUILD)
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 "-GSMALL_CORE_MASK=4'b1101" --Mdir $(BUILD)/verilator_mixed32 \
+		-CFLAGS "-DMAYN_XLEN=32" --top-module mayn_mp_soc \
+		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn32_mixed_rtl
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 "-GSMALL_CORE_MASK=4'b1101" --Mdir $(BUILD)/verilator_mixed64 \
+		-CFLAGS "-DMAYN_XLEN=64" --top-module mayn_mp_soc \
+		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn64_mixed_rtl
+
 test-rtl-mp: os-image rtl-mp
 	@echo "--- 4-Core Pipelined MAYN32 RTL: MAYN-OS + Arbitrary-Code SMP ---"
 	@printf 'OS-BOOT CORES\nSMP-KERNEL 0 rSP >REL 1 16 1 SWI1, 0 rSP >REL 1 17 1 SWI1, 0 0 1 16 22 SWI1, 0 rSP >REL 1 17 2 SWI1, 0 0 1 rFP 20 SWI1, END-KERNEL CONSTANT K-SQ\n: T K-SQ 6 6 SMP-CALL DROP K-SQ 10 23 SMP-CALL DROP 2 0 DO SMP-WAIT SWAP ." [Core " . ." ] = " . CR LOOP ; T\nSMP-SHUTDOWN BYE\n' | $(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
 	@echo "--- 4-Core Pipelined MAYN64 RTL: MAYN-OS + Arbitrary-Code SMP ---"
 	@printf 'OS-BOOT CORES\nSMP-KERNEL 0 rSP >REL 1 16 1 SWI1, 0 rSP >REL 1 17 1 SWI1, 0 0 1 16 22 SWI1, 0 rSP >REL 1 17 2 SWI1, 0 0 1 rFP 20 SWI1, END-KERNEL CONSTANT K-SQ\n: T K-SQ 6 6 SMP-CALL DROP K-SQ 10 23 SMP-CALL DROP 2 0 DO SMP-WAIT SWAP ." [Core " . ." ] = " . CR LOOP ; T\nSMP-SHUTDOWN BYE\n' | $(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
+
+test-rtl-mixed: os-image rtl-mixed
+	$(BUILD)/mayn_cc -o $(BUILD)/c01.masm examples/c/01_suite.c
+	$(BUILD)/mayn_as -32 -o $(BUILD)/c01_32.bin $(BUILD)/c01.masm
+	$(BUILD)/mayn_as -o $(BUILD)/c01_64.bin $(BUILD)/c01.masm
+	@echo "--- Compact core: MAYN-CC suite (32b and 64b) ---"
+	$(BUILD)/mayn32_mixed_rtl -v -c 0:$(BUILD)/c01_32.bin
+	$(BUILD)/mayn64_mixed_rtl -v -c 0:$(BUILD)/c01_64.bin
+	@echo "--- Mixed MAYN32 RTL: 1 mayn_core + 3 mayn_core_small ---"
+	@printf 'OS-BOOT CORES\nSMP-KERNEL 0 rSP >REL 1 16 1 SWI1, 0 rSP >REL 1 17 1 SWI1, 0 0 1 16 22 SWI1, 0 rSP >REL 1 17 2 SWI1, 0 0 1 rFP 20 SWI1, END-KERNEL CONSTANT K-SQ\n: T K-SQ 6 6 SMP-CALL DROP K-SQ 10 23 SMP-CALL DROP 2 0 DO SMP-WAIT SWAP ." [Core " . ." ] = " . CR LOOP ; T\nSMP-SHUTDOWN BYE\n' | $(BUILD)/mayn32_mixed_rtl -v -c 0:$(BUILD)/maynos32.img -c 1:$(BUILD)/worker32.bin -c 2:$(BUILD)/worker32.bin -c 3:$(BUILD)/worker32.bin
+	@echo "--- Mixed MAYN64 RTL: 1 mayn_core + 3 mayn_core_small ---"
+	@printf 'OS-BOOT CORES\nSMP-KERNEL 0 rSP >REL 1 16 1 SWI1, 0 rSP >REL 1 17 1 SWI1, 0 0 1 16 22 SWI1, 0 rSP >REL 1 17 2 SWI1, 0 0 1 rFP 20 SWI1, END-KERNEL CONSTANT K-SQ\n: T K-SQ 6 6 SMP-CALL DROP K-SQ 10 23 SMP-CALL DROP 2 0 DO SMP-WAIT SWAP ." [Core " . ." ] = " . CR LOOP ; T\nSMP-SHUTDOWN BYE\n' | $(BUILD)/mayn64_mixed_rtl -v -c 0:$(BUILD)/maynos64.img -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 
 test-dma-intc: all rtl-mp
 	$(BUILD)/mayn_as -o $(BUILD)/06_64.bin examples/06_dma_and_intc.masm

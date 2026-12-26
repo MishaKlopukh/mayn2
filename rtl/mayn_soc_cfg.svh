@@ -3,6 +3,7 @@
 
 `define MAYN_CFG_XLEN           64
 `define MAYN_CFG_N_CORES        4
+`define MAYN_CFG_SMALL_CORE_MASK 0
 `define MAYN_CFG_N_MBOX         4
 `define MAYN_CFG_LOCAL_WORDS    4096
 `define MAYN_CFG_SHRAM_WORDS    4096

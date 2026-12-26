@@ -11,6 +11,7 @@ All active multi-core RTL modules are **Verilator 5 `-Wall` clean** (zero warnin
 | File | Role & Microarchitecture |
 |---|---|
 | `rtl/mayn_core.sv` | **2-Stage Pipelined Core (`XLEN = 32` or `64`).** Overlaps IF prefetch with EX/WB via split I/D bus for **1-cycle throughput** on immediate & register-source moves (`lit=1, src<8` fast-path) and 2 cycles on indirect loads. Area-optimized: 2 shared regfile read ports, 1 shared `+1` PC incrementer, `src_q` reused for loaded data (no `src_data_q`), decoupled `imem_addr` off `dst_eff`, and atomic RP-preserving `reti_req`. |
+| `rtl/mayn_core_small.sv` | **Compact Sequential Core (`XLEN = 32` or `64`).** Implements the identical ISA and bus/interrupt contract with one shared register-read mux and one shared address adder. It trades throughput for substantially fewer LUTs and can be mixed per-core with `mayn_core`. |
 | `rtl/mayn_alu.sv` | **Zero-Hop Local / Shared ALU.** Parameterized `XLEN`, `HAS_MUL` (`0` drops all 3/10 DSPs per core), and `PIPE_MUL` (`1` registers `op_a * op_b` into a dedicated FF/DSP stage with 1-cycle stall only on back-to-back `ALU_MUL` reads). |
 | `rtl/mayn_muxer.sv` | **Per-Core 8-Window Programmable Muxer.** Slimmed `win_tile[11:0]` + `win_base[15:0]` + `win_valid[7:0]` + `CORE_ID` / `CORE_COUNT`. |
 | `rtl/mayn_sram.sv` | **Shared Dual-Port BRAM (`Tile 0x100`)** + hardware atomic test-and-set `LOCK` at offset `0xFFFF`. Infers true `DP16KD` / `RAMB36E1`. |
@@ -26,7 +27,7 @@ All active multi-core RTL modules are **Verilator 5 `-Wall` clean** (zero warnin
 | `rtl/mayn_sdram.sv` | **16-bit SDRAM Controller + Direct-Mapped BRAM Cache.** Full `MT48LC16M16` (ULX3S 32 MB) init/refresh/burst FSM with 1-cycle BRAM read-hit cache. |
 | `rtl/mayn_uart.sv` | **115200-baud 8N1 UART TX/RX.** |
 | `rtl/mayn_uart_boot.sv` | **Hardware USB-UART Program Loader.** Streams `'M','Y', core_id, len, words...` into any core's LRAM while holding `soc_rst_n` low, then releases reset. |
-| `rtl/mayn_mp_soc.sv` | **Top-Level Multi-Core SoC.** Parameterized `XLEN`, `N_CORES` (1..16, any count), `N_MBOX`, `N_DIV`, `N_FPU`, `N_XALU`, `HAS_DMA/FB/PS2/SD`, `HAS_LOCAL_MUL`, `PIPE_LOCAL_MUL`, `FPU_HALF_CLK`, `BOOT_HEX`, `WORKER_HEX`, parallel per-tile crossbar, and mappable Core Control & IPI tiles (`0x380 + k`). |
+| `rtl/mayn_mp_soc.sv` | **Top-Level Multi-Core SoC.** Parameterized `XLEN`, `N_CORES` (1..16), per-core `SMALL_CORE_MASK`, tile counts/features, boot images, parallel per-tile crossbar, and mappable Core Control & IPI tiles (`0x380 + k`). |
 | `rtl/mayn_fpga_top.sv` | **FPGA Top-Level Shell.** Reads `rtl/mayn_soc_cfg.svh` under `-DMAYN_USE_CFG` and connects `mayn_mp_soc` + `mayn_uart` + `mayn_uart_boot` to physical pins. |
 
 ---
@@ -37,7 +38,8 @@ All numbers below were measured directly with **Yosys 0.72** (`synth_ecp5` for L
 
 | Module | ECP5 32b (`LUT4/FF/DSP/BRAM`) | ECP5 64b (`LUT4/FF/DSP/BRAM`) | Artix-7 32b (`LC/FF/DSP/BRAM`) | Artix-7 64b (`LC/FF/DSP/BRAM`) | 4-LUT Depth |
 |---|---|---|---|---|---|
-| `mayn_core` | 1,610 / 325 / 0 / 0 | 2,654 / 645 / 0 / 0 | 716 / 325 / 0 / 0 | 1,369 / 645 / 0 / 0 | 20 (32b) / 24 (64b) |
+| `mayn_core` | 1,766 / 325 / 0 / 0 | 2,698 / 645 / 0 / 0 | 753 / 324 / 0 / 0 | 1,420 / 644 / 0 / 0 | 20 (32b) / 24 (64b) |
+| `mayn_core_small` | 1,202 / 326 / 0 / 0 | 1,708 / 646 / 0 / 0 | 635 / 325 / 0 / 0 | 1,145 / 645 / 0 / 0 | Sequential shared datapath |
 | `mayn_alu` (`comb`) | 886 / 64 / 3 / 0 | 1,858 / 128 / 10 / 0 | 570 / 64 / 3 / 0 | 1,064 / 128 / 10 / 0 | 17 (32b) / ~41 (64b) |
 | `mayn_alu` (`pipe`) | ~886 / 97 / 3 / 0 | 1,852 / 193 / 10 / 0 | ~570 / 97 / 3 / 0 | ~1,064 / 193 / 10 / 0 | Registered DSP out |
 | `mayn_muxer` | 661 / 235 / 0 / 0 | 661 / 235 / 0 / 0 | 382 / 235 / 0 / 0 | 382 / 235 / 0 / 0 | <10 |
@@ -56,6 +58,8 @@ All numbers below were measured directly with **Yosys 0.72** (`synth_ecp5` for L
 | `mayn_sdram` (+4KB$) | 322 / 346 / 0 / 3 DP16KD | ~380 / 410 / 0 / 5 DP16KD | 197 / 244 / 0 / 1.5 RAMB36 | ~240 / 310 / 0 / 2.5 RAMB36 | 9 |
 
 *\*Artix-7 `mayn_fb` measured prior to Font ROM addition (+~1 BRAM).*
+
+On the MAYN-CC suite, `mayn_core_small` takes about **1.84×** as many cycles as `mayn_core` (106,325 vs. 57,895 at 32-bit; 106,321 vs. 57,891 at 64-bit). In exchange, the isolated core uses **32%/37% fewer ECP5 LUT4s** at 32/64-bit and **16%/19% fewer Artix-7 LUT primitives**, with essentially unchanged FF count. The per-core ALU, Muxer, and local RAM remain separate SoC resources, so whole-tile savings are smaller than the isolated-core percentages.
 
 ---
 
@@ -82,13 +86,20 @@ Estimated capacity for a full PC (DMA + DIV + FPU on `/2` CDC + 4 Mailboxes + Di
 [soc]
 board        = "ulx3s-85f"
 xlen         = 64
-cores        = 6
 lram_words   = 4096
 shram_words  = 4096
 local_mul    = "pipe"        # "comb" | "pipe" | "none"
 fpu_half_clk = true          # run FPU on independent /2 CDC clock domain
 boot         = "standalone"  # "uart" | "standalone" | "image"
 fb_bpp       = 8             # 8=RGB332 (48KB), 16=RGB565 (96KB), 24=RGB888 (144KB)
+
+[[core]]
+type  = "mayn_core"         # lowest core IDs; latency-sensitive work
+count = 1
+
+[[core]]
+type  = "mayn_core_small"   # compact efficiency cores
+count = 5
 
 [modules]
 mbox = 4
@@ -117,11 +128,14 @@ tile    = 0xF00
 make config                                                    # Interactive TUI
 ./build/mayn_cfg soc/ulx3s_64_workstation.toml --write         # Generate rtl/mayn_soc_cfg.svh & build/mayn_soc.conf
 ./build/mayn_cfg --board basys3 --xlen 32 --autofit --save soc/my.toml
+./build/mayn_cfg --board basys3 --core-mix mayn_core=1,mayn_core_small=5 --write
 ./build/mayn_cfg --xlen 64 --compare                           # Compare autofit capacity across all boards
 ./build/mayn_cfg soc/ulx3s_64_workstation.toml --json          # Machine-readable JSON for future GUI frontends
 ./build/mayn_cfg --list-boards                                 # Show boards from soc/catalog.toml
 ./build/mayn_cfg --list-mods                                   # Show all RTL, I/O, and accelerator tiles
 ```
+
+The older `[soc] cores = N` form remains supported and selects `N` standard `mayn_core` instances. Core groups are ordered by core ID. Generated RTL uses `MAYN_CFG_SMALL_CORE_MASK`; Core Control register `0x0F` exposes the mask to software. The C emulator is ISA-functional and treats both implementations identically while retaining the mask in the generated manifest.
 
 ---
 
@@ -158,7 +172,7 @@ make config                                                    # Interactive TUI
 2. **Synthesize with Yosys** (using the generated `rtl/mayn_soc_cfg.svh`):
    ```sh
    yosys -p "read_verilog -sv -DMAYN_USE_CFG -Irtl \
-     rtl/mayn_core.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_sram.sv \
+     rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_sram.sv \
      rtl/mayn_mbox.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv \
      rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv \
      rtl/mayn_mp_soc.sv rtl/mayn_uart.sv rtl/mayn_uart_boot.sv rtl/mayn_fpga_top.sv; \

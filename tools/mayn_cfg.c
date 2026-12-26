@@ -20,6 +20,7 @@ typedef enum { CAT_RTL = 0, CAT_IO = 1, CAT_ACCEL = 2, CAT_CUSTOM = 3 } ModCat;
 
 #define MAX_BOARDS 32
 #define MAX_MODS   64
+#define MAX_CORE_GROUPS 16
 
 typedef struct {
     char       id[32];
@@ -60,6 +61,11 @@ typedef struct {
 } Catalog;
 
 typedef struct {
+    char type[32];
+    int  count;
+} CoreGroup;
+
+typedef struct {
     int     board_idx;
     int     xlen;
     int     n_cores;
@@ -72,6 +78,9 @@ typedef struct {
     ModSpec mods[MAX_MODS];
     int     n_mods;
     int     next_custom_tile;
+    CoreGroup cores[MAX_CORE_GROUPS];
+    int       n_core_groups;
+    unsigned  small_core_mask;
 } SocConfig;
 
 typedef struct {
@@ -255,6 +264,69 @@ static int get_mod_count(const SocConfig *c, const char *id) {
     return idx >= 0 ? c->mods[idx].count : 0;
 }
 
+static int is_small_core_type(const char *type) {
+    return !strcmp(type, "mayn_core_small") || !strcmp(type, "small");
+}
+
+static void set_uniform_cores(SocConfig *c, int count) {
+    if (count < 1) count = 1;
+    if (count > 16) count = 16;
+    c->n_core_groups = 1;
+    strcpy(c->cores[0].type, "mayn_core");
+    c->cores[0].count = count;
+    c->n_cores = count;
+    c->small_core_mask = 0;
+}
+
+static int finalize_core_groups(SocConfig *c) {
+    int cid = 0;
+    unsigned mask = 0;
+    for (int g = 0; g < c->n_core_groups; g++) {
+        CoreGroup *cg = &c->cores[g];
+        if (strcmp(cg->type, "mayn_core") && !is_small_core_type(cg->type)) {
+            fprintf(stderr, "Unknown core type '%s'\n", cg->type);
+            return -1;
+        }
+        if (cg->count < 1) {
+            fprintf(stderr, "Core group '%s' must have a positive count\n", cg->type);
+            return -1;
+        }
+        if (cid + cg->count > 16) {
+            fprintf(stderr, "At most 16 RTL cores may be configured\n");
+            return -1;
+        }
+        if (is_small_core_type(cg->type)) strcpy(cg->type, "mayn_core_small");
+        for (int j = 0; j < cg->count; j++, cid++) {
+            if (is_small_core_type(cg->type)) mask |= 1u << cid;
+        }
+    }
+    if (cid == 0) { set_uniform_cores(c, 1); return 0; }
+    c->n_cores = cid;
+    c->small_core_mask = mask;
+    return 0;
+}
+
+static int set_core_mix(SocConfig *c, const char *spec) {
+    char buf[256];
+    strncpy(buf, spec, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    c->n_core_groups = 0;
+    char *p = buf;
+    while (p && *p && c->n_core_groups < MAX_CORE_GROUPS) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        char *eq = strchr(p, '=');
+        if (!eq) { fprintf(stderr, "Core mix format: mayn_core=N,mayn_core_small=N\n"); return -1; }
+        *eq = '\0';
+        CoreGroup *cg = &c->cores[c->n_core_groups++];
+        strncpy(cg->type, trim(p), sizeof(cg->type) - 1);
+        cg->type[sizeof(cg->type) - 1] = '\0';
+        cg->count = atoi(trim(eq + 1));
+        p = comma ? comma + 1 : NULL;
+    }
+    return finalize_core_groups(c);
+}
+
 static void apply_kv_list(SocConfig *c, const char *list) {
     char buf[256];
     strncpy(buf, list, sizeof(buf) - 1);
@@ -275,7 +347,7 @@ static void apply_kv_list(SocConfig *c, const char *list) {
 static void init_config_for_board(const Catalog *cat, SocConfig *c, int board_idx, int xlen) {
     c->board_idx        = board_idx;
     c->xlen             = xlen;
-    c->n_cores          = 4;
+    set_uniform_cores(c, 4);
     c->local_words      = 4096;
     c->shram_words      = 4096;
     c->mul_mode         = (xlen == 64) ? 2 : 1;
@@ -351,8 +423,10 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
     if (!f) { perror(path); return -1; }
 
     /* Reset module counts to 0 when loading an explicit [modules] table */
-    int sec = 0; /* 1=soc, 2=modules, 3=custom */
+    int sec = 0; /* 1=soc, 2=modules, 3=custom, 4=core */
     int cleared_mods = 0;
+    int saw_core_table = 0;
+    CoreGroup *cur_core = NULL;
     char c_id[32] = "", c_desc[64] = "";
     int  c_qty = 1, c_lut4 = 0, c_dsp = 0, c_bram = 0, c_tile = -1;
     int  has_pending_custom = 0;
@@ -380,6 +454,21 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
                 c_id[0] = c_desc[0] = '\0';
                 c_qty = 1; c_lut4 = 0; c_dsp = 0; c_bram = 0; c_tile = -1;
                 has_pending_custom = 1;
+            } else if (!strcmp(s, "[[core]]")) {
+                sec = 4;
+                if (!saw_core_table) {
+                    c->n_core_groups = 0;
+                    saw_core_table = 1;
+                }
+                if (c->n_core_groups >= MAX_CORE_GROUPS) {
+                    fprintf(stderr, "Too many [[core]] groups in %s\n", path);
+                    fclose(f);
+                    return -1;
+                }
+                cur_core = &c->cores[c->n_core_groups++];
+                memset(cur_core, 0, sizeof(*cur_core));
+                strcpy(cur_core->type, "mayn_core");
+                cur_core->count = 1;
             } else sec = 0;
             continue;
         }
@@ -399,7 +488,7 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
                 }
                 init_config_for_board(cat, c, idx, c->xlen);
             } else if (!strcmp(k, "xlen"))         c->xlen = parse_int(v);
-            else if (!strcmp(k, "cores"))          c->n_cores = parse_int(v);
+            else if (!strcmp(k, "cores"))          set_uniform_cores(c, parse_int(v));
             else if (!strcmp(k, "lram_words"))     c->local_words = parse_int(v);
             else if (!strcmp(k, "shram_words"))    c->shram_words = parse_int(v);
             else if (!strcmp(k, "fpu_half_clk"))   c->fpu_half_clk = parse_bool(v);
@@ -429,13 +518,16 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
             else if (!strcmp(k, "dsp"))     c_dsp = parse_int(v);
             else if (!strcmp(k, "bram_kb")) c_bram = parse_int(v);
             else if (!strcmp(k, "tile"))    c_tile = parse_int(v);
+        } else if (sec == 4 && cur_core) {
+            if (!strcmp(k, "type")) unquote(cur_core->type, sizeof(cur_core->type), v);
+            else if (!strcmp(k, "count")) cur_core->count = parse_int(v);
         }
     }
     if (has_pending_custom && c_id[0]) {
         add_custom_mod_fields(c, c_id, c_desc, c_qty, c_lut4, c_dsp, c_bram, c_tile);
     }
     fclose(f);
-    return 0;
+    return saw_core_table ? finalize_core_groups(c) : 0;
 }
 
 static int save_soc_toml(const Catalog *cat, const SocConfig *c, const char *path) {
@@ -448,13 +540,18 @@ static int save_soc_toml(const Catalog *cat, const SocConfig *c, const char *pat
     fprintf(f, "[soc]\n");
     fprintf(f, "board        = \"%s\"\n", b->id);
     fprintf(f, "xlen         = %d\n", c->xlen);
-    fprintf(f, "cores        = %d\n", c->n_cores);
     fprintf(f, "lram_words   = %d\n", c->local_words);
     fprintf(f, "shram_words  = %d\n", c->shram_words);
     fprintf(f, "local_mul    = \"%s\"\n", mul_str);
     fprintf(f, "fpu_half_clk = %s\n", c->fpu_half_clk ? "true" : "false");
     fprintf(f, "boot         = \"%s\"\n", boot_str);
     fprintf(f, "fb_bpp       = %d\n\n", c->fb_bpp);
+
+    for (int i = 0; i < c->n_core_groups; i++) {
+        fprintf(f, "[[core]]\n");
+        fprintf(f, "type  = \"%s\"\n", c->cores[i].type);
+        fprintf(f, "count = %d\n\n", c->cores[i].count);
+    }
 
     fprintf(f, "[modules]\n");
     for (int i = 0; i < c->n_mods; i++) {
@@ -505,9 +602,12 @@ static UsageReport estimate_usage(const Catalog *cat, const SocConfig *c) {
     int lram_kb  = round_bram((c->local_words * word_bytes + 1023) / 1024, g);
     int xbar_ext = (c->n_cores > 4) ? (c->n_cores - 4) * (ec ? (is64 ? 320 : 180) : (is64 ? 180 : 100)) : 0;
 
-    r.core_luts = c->n_cores * tile_lut + xbar_ext;
+    int n_small = 0;
+    for (int i = 0; i < c->n_cores; i++) if (c->small_core_mask & (1u << i)) n_small++;
+    int small_saving = ec ? (is64 ? 990 : 564) : (is64 ? 275 : 118);
+    r.core_luts = c->n_cores * tile_lut - n_small * small_saving + xbar_ext;
     r.luts     += r.core_luts;
-    r.ffs      += c->n_cores * tile_ff;
+    r.ffs      += c->n_cores * tile_ff + n_small; /* small FSM has one extra state bit */
     r.dsps     += c->n_cores * tile_dsp;
     r.bram_kb  += c->n_cores * lram_kb;
 
@@ -578,12 +678,12 @@ static UsageReport estimate_usage(const Catalog *cat, const SocConfig *c) {
 static void autofit_cores(const Catalog *cat, SocConfig *c) {
     int best = 0;
     for (int n = 1; n <= 16; n++) {
-        c->n_cores = n;
+        set_uniform_cores(c, n);
         UsageReport r = estimate_usage(cat, c);
         if (r.fits_safe) best = n;
         else break;
     }
-    c->n_cores = (best > 0) ? best : 1;
+    set_uniform_cores(c, (best > 0) ? best : 1);
 }
 
 /* ---------- Reporting & Export ---------- */
@@ -606,8 +706,12 @@ static void print_report(const Catalog *cat, const SocConfig *c) {
     int ec = (b->family == FAM_ECP5);
     int is64 = (c->xlen == 64);
     int word_bytes = is64 ? 8 : 4;
+    int n_small = 0;
+    for (int i = 0; i < c->n_cores; i++) if (c->small_core_mask & (1u << i)) n_small++;
+    int n_default = c->n_cores - n_small;
     double core_mips = r.est_mhz * 0.75;
-    double tot_gips  = (core_mips * c->n_cores) / 1000.0;
+    double small_mips = core_mips / 1.84;
+    double tot_gips  = (core_mips * n_default + small_mips * n_small) / 1000.0;
     const char *mul_str  = (c->mul_mode == 0) ? "none" : (c->mul_mode == 2 ? "pipe" : "comb");
     const char *boot_str = (c->boot_mode == 0) ? "uart" : (c->boot_mode == 2 ? "image" : "standalone");
 
@@ -619,6 +723,8 @@ static void print_report(const Catalog *cat, const SocConfig *c) {
     printf("    XLEN=%d-bit  Cores=%d  LRAM=%dw (%d KB/core)  SHRAM=%dw (%d KB)\n",
            c->xlen, c->n_cores, c->local_words, (c->local_words * word_bytes) / 1024,
            c->shram_words, (c->shram_words * word_bytes) / 1024);
+    printf("    Core mix: mayn_core=%d  mayn_core_small=%d  small-mask=0x%X\n",
+           n_default, n_small, c->small_core_mask);
     printf("    LocalMUL=%s  FPU-CDC=%s  Boot=%s  FB-Color=%d-bit\n\n",
            mul_str, c->fpu_half_clk ? "half-clk" : "sync", boot_str, c->fb_bpp);
 
@@ -655,7 +761,7 @@ static void print_report(const Catalog *cat, const SocConfig *c) {
     print_bar("BRAM",   r.bram_kb, b->bram_kb, "KB");
 
     printf("\n  [Performance Estimate]\n");
-    printf("    Est. Fmax: ~%d MHz  |  ~%.0f MIPS/core  |  ~%.2f GIPS aggregate (%d cores)\n",
+    printf("    Est. Fmax: ~%d MHz  |  ~%.0f MIPS/default core  |  ~%.2f GIPS weighted aggregate (%d cores)\n",
            r.est_mhz, core_mips, tot_gips, c->n_cores);
     printf("    Status:    %s\n",
            !r.fits_hard ? "DOES NOT FIT - reduce cores, BRAM, or modules"
@@ -667,11 +773,13 @@ static void print_report(const Catalog *cat, const SocConfig *c) {
 static void print_json(const Catalog *cat, const SocConfig *c) {
     const BoardSpec *b = &cat->boards[c->board_idx];
     UsageReport r = estimate_usage(cat, c);
-    printf("{\"board\":\"%s\",\"xlen\":%d,\"cores\":%d,"
+    int n_small = 0;
+    for (int i = 0; i < c->n_cores; i++) if (c->small_core_mask & (1u << i)) n_small++;
+    printf("{\"board\":\"%s\",\"xlen\":%d,\"cores\":%d,\"small_cores\":%d,\"small_core_mask\":\"0x%X\","
            "\"luts\":%d,\"max_luts\":%d,\"ffs\":%d,\"max_ffs\":%d,"
            "\"dsps\":%d,\"max_dsps\":%d,\"bram_kb\":%d,\"max_bram_kb\":%d,"
            "\"est_mhz\":%d,\"fits_safe\":%s,\"fits_hard\":%s}\n",
-           b->id, c->xlen, c->n_cores,
+           b->id, c->xlen, c->n_cores, n_small, c->small_core_mask,
            r.luts, b->luts, r.ffs, b->ffs, r.dsps, b->dsps, r.bram_kb, b->bram_kb,
            r.est_mhz, r.fits_safe ? "true" : "false", r.fits_hard ? "true" : "false");
 }
@@ -689,6 +797,7 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
             r.dsps, b->dsps, r.bram_kb, b->bram_kb, r.est_mhz);
     fprintf(f, "`define MAYN_CFG_XLEN           %d\n", c->xlen);
     fprintf(f, "`define MAYN_CFG_N_CORES        %d\n", c->n_cores);
+    fprintf(f, "`define MAYN_CFG_SMALL_CORE_MASK %u\n", c->small_core_mask);
     fprintf(f, "`define MAYN_CFG_N_MBOX         %d\n", get_mod_count(c, "mbox"));
     fprintf(f, "`define MAYN_CFG_LOCAL_WORDS    %d\n", c->local_words);
     fprintf(f, "`define MAYN_CFG_SHRAM_WORDS    %d\n", c->shram_words);
@@ -734,8 +843,10 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
         FILE *cf = fopen(conf_path, "w");
         if (!cf) { perror(conf_path); return 1; }
         fprintf(cf, "# MAYN Modular SoC Configuration Manifest\n");
-        fprintf(cf, "BOARD=%s\nXLEN=%d\nN_CORES=%d\nLOCAL_WORDS=%d\nSHRAM_WORDS=%d\n",
-                b->id, c->xlen, c->n_cores, c->local_words, c->shram_words);
+        fprintf(cf, "BOARD=%s\nXLEN=%d\nN_CORES=%d\nSMALL_CORE_MASK=0x%X\nLOCAL_WORDS=%d\nSHRAM_WORDS=%d\n",
+                b->id, c->xlen, c->n_cores, c->small_core_mask, c->local_words, c->shram_words);
+        for (int i = 0; i < c->n_core_groups; i++)
+            fprintf(cf, "CORE_GROUP=%s:%d\n", c->cores[i].type, c->cores[i].count);
         for (int i = 0; i < c->n_mods; i++) {
             const ModSpec *m = &c->mods[i];
             if (m->count > 0) fprintf(cf, "MOD_%s=%d  # tile=0x%03X\n", m->id, m->count, m->tile_base);
@@ -811,7 +922,8 @@ static void run_interactive(const Catalog *cat, SocConfig *c,
     for (;;) {
         print_report(cat, c);
         printf("  Commands (or type mod=qty directly, e.g. fpu=4,xalu=2):\n");
-        printf("    [b] Board preset     [x] Toggle 32/64b    [c] Set cores       [a] Autofit cores\n");
+        printf("    [b] Board preset     [x] Toggle 32/64b    [c] Set cores       [e] Set core mix\n");
+        printf("    [a] Autofit standard cores (resets mix)\n");
         printf("    [l] LRAM words       [s] SHRAM words      [u] Cycle MUL mode  [f] Toggle FPU CDC\n");
         printf("    [m] List all mods    [n] Add custom mod   [o] Load TOML       [v] Save TOML\n");
         printf("    [p] Compare boards   [w] Write RTL/conf   [q] Quit\n");
@@ -835,8 +947,11 @@ static void run_interactive(const Catalog *cat, SocConfig *c,
             printf("  Cores (1..16): "); fflush(stdout);
             if (read_line(buf, sizeof(buf))) {
                 int v = atoi(buf);
-                if (v >= 1 && v <= 16) c->n_cores = v;
+                if (v >= 1 && v <= 16) set_uniform_cores(c, v);
             }
+        } else if (cmd == 'e') {
+            printf("  Core mix (mayn_core=N,mayn_core_small=N): "); fflush(stdout);
+            if (read_line(buf, sizeof(buf)) && buf[0]) set_core_mix(c, buf);
         } else if (cmd == 'a') autofit_cores(cat, c);
         else if (cmd == 'l') {
             printf("  Local RAM words per core (512..65536): "); fflush(stdout);
@@ -881,7 +996,8 @@ static void usage(void) {
            "  --board <id>                 Board preset\n"
            "  --xlen <32|64>               Architecture width\n"
            "  --cores <1..16>              Number of MAYN cores\n"
-           "  --autofit                    Maximize cores within 80%% LUT / 90%% BRAM+DSP\n"
+           "  --core-mix <type=N,...>      Ordered mix of mayn_core and mayn_core_small\n"
+           "  --autofit                    Maximize standard cores within resource limits\n"
            "  --lram <words>               Per-core local BRAM words\n"
            "  --sram <words>               Shared on-chip BRAM words\n"
            "  --set <mod=qty,...>          Set module counts\n"
@@ -939,9 +1055,9 @@ int main(int argc, char **argv) {
             if (v != 32 && v != 64) { fprintf(stderr, "xlen must be 32 or 64\n"); return 1; }
             cfg.xlen = v;
         } else if (!strcmp(a, "--cores") && i + 1 < argc) {
-            cfg.n_cores = atoi(argv[++i]);
-            if (cfg.n_cores < 1) cfg.n_cores = 1;
-            if (cfg.n_cores > 16) cfg.n_cores = 16;
+            set_uniform_cores(&cfg, atoi(argv[++i]));
+        } else if (!strcmp(a, "--core-mix") && i + 1 < argc) {
+            if (set_core_mix(&cfg, argv[++i]) != 0) return 1;
         } else if (!strcmp(a, "--lram") && i + 1 < argc) cfg.local_words = atoi(argv[++i]);
         else if (!strcmp(a, "--sram") && i + 1 < argc) cfg.shram_words = atoi(argv[++i]);
         else if (!strcmp(a, "--set") && i + 1 < argc) apply_kv_list(&cfg, argv[++i]);
