@@ -132,12 +132,13 @@ module mayn_mp_soc #(
             logic [15:0] cctrl_load_addr;
             wire         core_rst_n  = rst_n && !core_sw_rst;
             wire         cctrl_wr    = cctrl_gnt_v[c] && rem_we[cctrl_gnt_id[c]];
-            wire [2:0]   cctrl_off   = rem_offset[cctrl_gnt_id[c]][2:0];
+            wire [3:0]   cctrl_off   = rem_offset[cctrl_gnt_id[c]][3:0];
             wire [XLEN-1:0] cctrl_wd = rem_wdata[cctrl_gnt_id[c]];
-            wire         cctrl_ld_we = cctrl_wr && (cctrl_off == 3'h7);
+            wire         cctrl_ld_we = cctrl_wr && (cctrl_off == 4'h7);
 
             // Per-core Interrupt Controller (0x0038..0x003F)
             logic [XLEN-1:0] int_vec, int_enable, int_pend, int_period, int_cnt, int_saved_ip;
+            logic [XLEN-1:0] int_fault_vec, int_fault_addr;
             logic            int_in_irq, core_irq_ack;
             logic [XLEN-1:0] core_irq_saved_ip;
             wire             core_irq_req  = !int_in_irq && (int_vec != '0) && ((int_pend & int_enable) != '0);
@@ -231,17 +232,19 @@ module mayn_mp_soc #(
                     int_period      <= '0;
                     int_cnt         <= '0;
                     int_saved_ip    <= '0;
+                    int_fault_vec   <= '0;
+                    int_fault_addr  <= '0;
                     int_in_irq      <= 1'b0;
                 end else begin
                     // Remote Core Control & IPI tile writes (Tile 0x380 + c)
                     if (cctrl_wr) begin
                         case (cctrl_off)
-                            3'h0: core_sw_rst     <= cctrl_wd[0];
-                            3'h2: int_pend        <= int_pend | cctrl_wd; // Hardware IPI!
-                            3'h4: int_vec         <= cctrl_wd;
-                            3'h5: int_enable      <= cctrl_wd;
-                            3'h6: cctrl_load_addr <= cctrl_wd[15:0];
-                            3'h7: cctrl_load_addr <= cctrl_load_addr + 16'd1;
+                            4'h0: core_sw_rst     <= cctrl_wd[0];
+                            4'h2: int_pend        <= int_pend | cctrl_wd; // Hardware IPI!
+                            4'h4: int_vec         <= cctrl_wd;
+                            4'h5: int_enable      <= cctrl_wd;
+                            4'h6: cctrl_load_addr <= cctrl_wd[15:0];
+                            4'h7: cctrl_load_addr <= cctrl_load_addr + 16'd1;
                             default: ;
                         endcase
                     end
@@ -285,6 +288,7 @@ module mayn_mp_soc #(
                                 3'h3: begin int_period <= dmem_wdata[c]; int_cnt <= '0; end
                                 3'h4: int_pend   <= int_pend | dmem_wdata[c];
                                 3'h6: int_in_irq <= 1'b0;
+                                3'h7: int_fault_vec <= dmem_wdata[c];
                                 default: ;
                             endcase
                         end
@@ -295,12 +299,19 @@ module mayn_mp_soc #(
             // Remote Core Control tile read mux (Tile 0x380 + c)
             always_comb begin
                 case (cctrl_off)
-                    3'h0: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_sw_rst};
-                    3'h1: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_halted[c]};
-                    3'h3: cctrl_rdata[c] = int_pend;
-                    3'h4: cctrl_rdata[c] = int_vec;
-                    3'h5: cctrl_rdata[c] = int_enable;
-                    3'h6: cctrl_rdata[c] = {{(XLEN-16){1'b0}}, cctrl_load_addr};
+                    4'h0: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_sw_rst};
+                    4'h1: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_halted[c]};
+                    4'h3: cctrl_rdata[c] = int_pend;
+                    4'h4: cctrl_rdata[c] = int_vec;
+                    4'h5: cctrl_rdata[c] = int_enable;
+                    4'h6: cctrl_rdata[c] = {{(XLEN-16){1'b0}}, cctrl_load_addr};
+                    4'h8: cctrl_rdata[c] = XLEN'(32'h4D534F43); // "MSOC" topology magic
+                    4'h9: cctrl_rdata[c] = XLEN'((N_CORES & 8'hFF) | ((N_MBOX & 8'hFF) << 8) | (1 << 16) | ((HAS_SD ? 1 : 0) << 24));
+                    4'hA: cctrl_rdata[c] = XLEN'((N_DIV & 8'hFF) | ((N_FPU & 8'hFF) << 8) | ((N_XALU & 8'hFF) << 16) | (((HAS_DMA ? 1 : 0) | (HAS_FB ? 2 : 0) | (HAS_PS2 ? 4 : 0)) << 24));
+                    4'hB: cctrl_rdata[c] = XLEN'(SHRAM_WORDS);
+                    4'hC: cctrl_rdata[c] = XLEN'(LOCAL_WORDS);
+                    4'hD: cctrl_rdata[c] = XLEN'(256 | (192 << 16));
+                    4'hE: cctrl_rdata[c] = WIN_SIZE;
                     default: cctrl_rdata[c] = '0;
                 endcase
             end
@@ -408,6 +419,7 @@ module mayn_mp_soc #(
                             3'h2: dmem_rdata[c] = int_pend;
                             3'h3: dmem_rdata[c] = int_period;
                             3'h5: dmem_rdata[c] = int_saved_ip;
+                            3'h7: dmem_rdata[c] = int_fault_addr;
                             default: dmem_rdata[c] = '0;
                         endcase
                     end else begin

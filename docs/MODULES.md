@@ -12,7 +12,7 @@ All MAYN modules expose a uniform word-addressed `req`/`we`/`offset`/`wdata`/`rd
 - **Local Zero-Hop ALU (`0x0010..0x001F`):** `OP_A` (`0x00`), `OP_B` (`0x01`), `STATUS` (`0x02`), `ADD` (`0x04`), `SUB` (`0x05`), `MUL` (`0x06`, configurable `comb`/`pipe`/`none` in RTL), `AND` (`0x07`), `OR` (`0x08`), `XOR` (`0x09`), `SHL` (`0x0A`), `SHR` (`0x0B`), `ASR` (`0x0C`), `EQ` (`0x0D`), `LT` (`0x0E`), `LTU` (`0x0F`).
 - **Timer (`0x0020..0x002F`):** `CYCLES` (`0x00`), `WAKE_AT` (`0x01`), `WAIT` (`0x02`, stalls until `CYCLES >= WAKE_AT`).
 - **Local UART (`0x0030..0x0037`):** `TX_DATA` (`0x00`), `RX_DATA` (`0x01`), `STATUS` (`0x02`).
-- **Interrupt Controller (`0x0038..0x003F`):** `INT_VEC` (`0x00`), `INT_ENABLE` (`0x01`), `INT_PEND` (`0x02`, W1C), `INT_PERIOD` (`0x03`), `INT_SW_TRIG` (`0x04`), `INT_SAVED_IP` (`0x05`), `INT_RETI` (`0x06`, atomic RP-preserving return).
+- **Interrupt Controller (`0x0038..0x003F`):** `INT_VEC` (`0x00`), `INT_ENABLE` (`0x01`), `INT_PEND` (`0x02`, W1C), `INT_PERIOD` (`0x03`), `INT_SW_TRIG` (`0x04`), `INT_SAVED_IP` (`0x05`), `INT_RETI` (`0x06`, atomic RP-preserving return), `INT_FAULT_VEC`/`INT_FAULT_ADDR` (`0x07`, hardware fault trapping).
 
 ---
 

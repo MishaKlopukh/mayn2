@@ -71,21 +71,21 @@ Each core has a private 64K-word local window (`0x0000..0xFFFF`). Addresses `0x0
 | `0x0010..0x001F` | **Local ALU** | `0x10`: `ALU_A`, `0x11`: `ALU_B`, `0x12`: `ALU_STATUS`, `0x14`: `ADD`, `0x15`: `SUB`, `0x16`: `MUL`, `0x17`: `AND`, `0x18`: `OR`, `0x19`: `XOR`, `0x1A`: `SHL`, `0x1B`: `SHR`, `0x1C`: `ASR`, `0x1D`: `EQ`, `0x1E`: `LT` (signed), `0x1F`: `LTU` (unsigned) |
 | `0x0020..0x002F` | **Timer** | `0x20`: `TIMER_CYCLES` (R), `0x21`: `TIMER_WAKE` (W), `0x22`: `TIMER_WAIT` (R: stalls core until `cycles >= wake`) |
 | `0x0030..0x0037` | **Local UART** | `0x30`: `UART_TX` (W), `0x31`: `UART_RX` (R), `0x32`: `UART_STATUS` (R: bit 0 = TX ready) |
-| `0x0038..0x003F` | **INTC** | `0x38`: `INT_VEC` (R/W), `0x39`: `INT_ENABLE` (R/W), `0x3A`: `INT_PEND` (R; W1C clears bits), `0x3B`: `INT_PERIOD` (R/W: periodic timer IRQ bit 0), `0x3C`: `INT_SW_TRIG` (W: ORs into `INT_PEND`), `0x3D`: `INT_SAVED_IP` (R), `0x3E`: `INT_RETI` (W: clears `in_irq`; if non-zero, atomically sets `IP = val` without clobbering `RP`!) |
+| `0x0038..0x003F` | **INTC** | `0x38`: `INT_VEC` (R/W), `0x39`: `INT_ENABLE` (R/W), `0x3A`: `INT_PEND` (R; W1C clears bits), `0x3B`: `INT_PERIOD` (R/W: periodic timer IRQ bit 0), `0x3C`: `INT_SW_TRIG` (W: ORs into `INT_PEND`), `0x3D`: `INT_SAVED_IP` (R), `0x3E`: `INT_RETI` (W: clears `in_irq`; if non-zero, atomically sets `IP = val` without clobbering `RP`!), `0x3F`: `INT_FAULT_VEC` (W: hardware bus/window fault trap vector) / `INT_FAULT_ADDR` (R: faulting address) |
 | `0x0040..0xFFFF` | **Local RAM** | Private dual-port BRAM (size configurable via `LOCAL_WORDS`). Word `0` holds the boot entry vector. |
 
 ---
 
 ## 4. Programmable Muxer & Virtual Segmentation
 
-Addresses `>= 0x10000` are decoded through the core's **8 Muxer Windows** (`win = addr[18:16] - 1`):
+Addresses `>= WIN_SIZE` are decoded through the core's **8 Muxer Windows** (`win = addr[WIN_BITS+2:WIN_BITS] - 1`, where `WIN_BITS = 20` / `1Mw` on **MAYN64** and `WIN_BITS = 19` / `512Kw` on **MAYN32**; overrideable with `-w` in the emulator and discoverable at CoreCtrl register `0x0E`):
 
-| Virtual Range | Window | Default Reset Mapping |
-|---|---|---|
-| `0x10000..0x1FFFF` | Window 0 | Tile `0x100` (Shared SRAM), offset `0`, enabled |
-| `0x20000..0x2FFFF` | Window 1 | Tile `0x200` (Mailbox 0), offset `0`, enabled |
-| `0x30000..0x3FFFF` | Window 2 | Disabled (available for dynamic mapping) |
-| `0x40000..0x8FFFF` | Windows 3–7 | Disabled (available for dynamic mapping) |
+| MAYN64 Virtual Range | MAYN32 Virtual Range | Window | Default Reset Mapping |
+|---|---|---|---|
+| `0x100000..0x1FFFFF` | `0x080000..0x0FFFFF` | Window 0 | Tile `0x100` (Shared SRAM), offset `0`, enabled |
+| `0x200000..0x2FFFFF` | `0x100000..0x17FFFF` | Window 1 | Tile `0x200` (Mailbox 0), offset `0`, enabled |
+| `0x300000..0x3FFFFF` | `0x180000..0x1FFFFF` | Window 2 | Disabled (available for dynamic mapping) |
+| `0x400000..0x8FFFFF` | `0x200000..0x47FFFF` | Windows 3–7 | Disabled (available for dynamic mapping) |
 
 Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts the base address inside a tile, even a 32-bit MAYN core (24-bit virtual address space = 64 MB view) can address **gigabytes of physical memory** via sliding windows, and each core has independent hardware memory isolation with zero page-table walk overhead.
 
