@@ -18,7 +18,9 @@
 
 module mayn_fb #(
     parameter int XLEN       = 32,
-    parameter int COLOR_BITS = 8  // 8=RGB332 (48KB), 16=RGB565 (96KB), 24=RGB888 (144KB)
+    parameter int COLOR_BITS = 8,   // 8=RGB332, 16=RGB565, 24=RGB888
+    parameter int FB_W_PX    = 256, // Hardware max width  (256 or 640)
+    parameter int FB_H_PX    = 192  // Hardware max height (192 or 480)
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -40,9 +42,7 @@ module mayn_fb #(
     output logic [7:0]      vid_g,
     output logic [7:0]      vid_b
 );
-    localparam int FB_W_PX    = 256;
-    localparam int FB_H_PX    = 192;
-    localparam int FB_PIXELS  = FB_W_PX * FB_H_PX; // 49152 bytes = 48 KB BRAM
+    localparam int FB_PIXELS  = FB_W_PX * FB_H_PX;
 
     // Convert 24-bit 0x00RRGGBB <-> COLOR_BITS (8=RGB332, 16=RGB565, 24=RGB888)
     /* verilator lint_off UNUSEDSIGNAL */
@@ -81,7 +81,8 @@ module mayn_fb #(
 
     // Control registers
     logic [31:0] frame_count;
-    logic [8:0]  reg_x, reg_y, reg_w, reg_h;
+    logic [10:0] reg_x, reg_y, reg_w, reg_h;
+    logic [10:0] reg_mode_w, reg_mode_h;
     logic [23:0] reg_color;
     logic [24:0] reg_bg;
     logic [7:0]  reg_char;
@@ -95,7 +96,7 @@ module mayn_fb #(
     } blit_t;
     blit_t       blit_st;
     logic [15:0] blit_idx;
-    logic [8:0]            blit_dx, blit_dy;
+    logic [10:0]           blit_dx, blit_dy;
     logic [COLOR_BITS-1:0] blit_col, blit_bg;
     logic [6:0]            blit_glyph;
 
@@ -110,9 +111,9 @@ module mayn_fb #(
     logic        vram_rd_valid;
     logic [15:0] vram_rd_addr_q;
 
-    wire [8:0] rect_px = reg_x + blit_dx;
-    wire [8:0] rect_py = reg_y + blit_dy;
-    wire       rect_in = (rect_px < 9'(FB_W_PX)) && (rect_py < 9'(FB_H_PX));
+    wire [10:0] rect_px = reg_x + blit_dx;
+    wire [10:0] rect_py = reg_y + blit_dy;
+    wire        rect_in = (rect_px < reg_mode_w) && (rect_py < reg_mode_h);
     wire [9:0] font_addr = {blit_glyph, blit_dy[2:0]};
     wire [7:0] font_row  = (font_addr < 10'd768) ? font_rom[font_addr] : 8'd0;
     wire       font_bit  = font_row[3'd7 - blit_dx[2:0]];
@@ -150,17 +151,19 @@ module mayn_fb #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             frame_count   <= 32'd0;
-            reg_x         <= 9'd0;
-            reg_y         <= 9'd0;
-            reg_w         <= 9'd0;
-            reg_h         <= 9'd0;
+            reg_x         <= 11'd0;
+            reg_y         <= 11'd0;
+            reg_w         <= 11'd0;
+            reg_h         <= 11'd0;
+            reg_mode_w    <= 11'(FB_W_PX);
+            reg_mode_h    <= 11'(FB_H_PX);
             reg_color     <= 24'hFFFFFF;
             reg_bg        <= 25'h100_0000;
             reg_char      <= 8'd0;
             blit_st       <= BLIT_IDLE;
             blit_idx      <= 16'd0;
-            blit_dx       <= 9'd0;
-            blit_dy       <= 9'd0;
+            blit_dx       <= 11'd0;
+            blit_dy       <= 11'd0;
             blit_col      <= '0;
             blit_bg       <= '0;
             blit_glyph    <= 7'd0;
@@ -174,24 +177,24 @@ module mayn_fb #(
                 if (blit_idx == 16'(FB_PIXELS - 1)) blit_st <= BLIT_IDLE;
                 else blit_idx <= blit_idx + 16'd1;
             end else if (blit_st == BLIT_RECT) begin
-                if (blit_dx + 9'd1 >= reg_w) begin
-                    blit_dx <= 9'd0;
-                    if (blit_dy + 9'd1 >= reg_h) blit_st <= BLIT_IDLE;
-                    else blit_dy <= blit_dy + 9'd1;
+                if (blit_dx + 11'd1 >= reg_w) begin
+                    blit_dx <= 11'd0;
+                    if (blit_dy + 11'd1 >= reg_h) blit_st <= BLIT_IDLE;
+                    else blit_dy <= blit_dy + 11'd1;
                 end else begin
-                    blit_dx <= blit_dx + 9'd1;
+                    blit_dx <= blit_dx + 11'd1;
                 end
             end else if (blit_st == BLIT_CHAR) begin
-                if (blit_dx == 9'd7) begin
-                    blit_dx <= 9'd0;
-                    if (blit_dy == 9'd7) begin
+                if (blit_dx == 11'd7) begin
+                    blit_dx <= 11'd0;
+                    if (blit_dy == 11'd7) begin
                         blit_st <= BLIT_IDLE;
-                        reg_x   <= reg_x + 9'd8;
+                        reg_x   <= reg_x + 11'd8;
                     end else begin
-                        blit_dy <= blit_dy + 9'd1;
+                        blit_dy <= blit_dy + 11'd1;
                     end
                 end else begin
-                    blit_dx <= blit_dx + 9'd1;
+                    blit_dx <= blit_dx + 11'd1;
                 end
             end else if (req && we && !is_vram) begin
                 case (offset[3:0])
@@ -202,25 +205,28 @@ module mayn_fb #(
                             blit_st  <= BLIT_CLEAR;
                             blit_idx <= 16'd0;
                             blit_col <= fg_px;
-                        end else if (wdata[2:0] == 3'd3 && reg_w != 9'd0 && reg_h != 9'd0) begin
+                        end else if (wdata[2:0] == 3'd3 && reg_w != 11'd0 && reg_h != 11'd0) begin
                             blit_st  <= BLIT_RECT;
-                            blit_dx  <= 9'd0;
-                            blit_dy  <= 9'd0;
+                            blit_dx  <= 11'd0;
+                            blit_dy  <= 11'd0;
                             blit_col <= fg_px;
                         end else if (wdata[2:0] == 3'd4) begin
                             blit_st    <= BLIT_CHAR;
-                            blit_dx    <= 9'd0;
-                            blit_dy    <= 9'd0;
+                            blit_dx    <= 11'd0;
+                            blit_dy    <= 11'd0;
                             blit_col   <= fg_px;
                             blit_bg    <= bg_px;
                             blit_glyph <= (reg_char >= 8'h20 && reg_char <= 8'h7F)
                                           ? (reg_char[6:0] - 7'h20) : 7'd0;
+                        end else if (wdata[2:0] == 3'd5) begin
+                            reg_mode_w <= (reg_w > 11'(FB_W_PX)) ? 11'(FB_W_PX) : ((reg_w < 11'd160) ? 11'd160 : reg_w);
+                            reg_mode_h <= (reg_h > 11'(FB_H_PX)) ? 11'(FB_H_PX) : ((reg_h < 11'd120) ? 11'd120 : reg_h);
                         end
                     end
-                    4'h4: reg_x     <= wdata[8:0];
-                    4'h5: reg_y     <= wdata[8:0];
-                    4'h6: reg_w     <= wdata[8:0];
-                    4'h7: reg_h     <= wdata[8:0];
+                    4'h4: reg_x     <= wdata[10:0];
+                    4'h5: reg_y     <= wdata[10:0];
+                    4'h6: reg_w     <= wdata[10:0];
+                    4'h7: reg_h     <= wdata[10:0];
                     4'h8: reg_color <= wdata[23:0];
                     4'h9: reg_bg    <= wdata[24:0];
                     4'hA: reg_char  <= wdata[7:0];
@@ -239,16 +245,18 @@ module mayn_fb #(
             rdata = {{(XLEN-24){1'b0}}, unpack_rgb24(24'(vram_a_q))};
         end else begin
             case (offset[3:0])
-                4'h0: rdata = XLEN'(FB_W_PX);
-                4'h1: rdata = XLEN'(FB_H_PX);
+                4'h0: rdata = {{(XLEN-11){1'b0}}, reg_mode_w};
+                4'h1: rdata = {{(XLEN-11){1'b0}}, reg_mode_h};
                 4'h3: rdata = {{(XLEN-32){1'b0}}, frame_count};
-                4'h4: rdata = {{(XLEN-9){1'b0}},  reg_x};
-                4'h5: rdata = {{(XLEN-9){1'b0}},  reg_y};
-                4'h6: rdata = {{(XLEN-9){1'b0}},  reg_w};
-                4'h7: rdata = {{(XLEN-9){1'b0}},  reg_h};
+                4'h4: rdata = {{(XLEN-11){1'b0}}, reg_x};
+                4'h5: rdata = {{(XLEN-11){1'b0}}, reg_y};
+                4'h6: rdata = {{(XLEN-11){1'b0}}, reg_w};
+                4'h7: rdata = {{(XLEN-11){1'b0}}, reg_h};
                 4'h8: rdata = {{(XLEN-24){1'b0}}, reg_color};
                 4'h9: rdata = {{(XLEN-25){1'b0}}, reg_bg};
                 4'hA: rdata = {{(XLEN-8){1'b0}},  reg_char};
+                4'hB: rdata = XLEN'(FB_W_PX);
+                4'hC: rdata = XLEN'(FB_H_PX);
                 default: rdata = '0;
             endcase
         end

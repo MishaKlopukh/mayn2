@@ -250,5 +250,16 @@ test-cos: cos rtl-mp
 run-cos: cos
 	$(BUILD)/mayn_soc_emu -n 4 -G -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 
+maynix: all
+	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
+	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
+	$(MAKE) -C maynix all
+
+test-maynix: maynix rtl-mp
+	$(MAKE) -C maynix test
+
+run-maynix: maynix
+	$(MAKE) -C maynix run
+
 clean:
 	rm -rf $(BUILD)

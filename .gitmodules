@@ -1,0 +1,3 @@
+[submodule "maynix"]
+	path = maynix
+	url = ./maynix

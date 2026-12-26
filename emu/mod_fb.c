@@ -106,6 +106,41 @@ static const uint8_t FONT8X8[96][8] = {
     {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF}  /* DEL */
 };
 
+static int32_t fb_pick_scale(int32_t w, int32_t h) {
+    if (w <= 320 && h <= 240) return 3;
+    if (w <= 640 && h <= 480) return 2;
+    return 1;
+}
+
+void mod_fb_set_mode(mod_fb_t *fb, int32_t w, int32_t h) {
+    if (w < FB_MIN_WIDTH)  w = FB_MIN_WIDTH;
+    if (w > FB_MAX_WIDTH)  w = FB_MAX_WIDTH;
+    if (h < FB_MIN_HEIGHT) h = FB_MIN_HEIGHT;
+    if (h > FB_MAX_HEIGHT) h = FB_MAX_HEIGHT;
+    if (fb->pixels && fb->width == w && fb->height == h) return;
+
+    uint32_t *np = (uint32_t *)calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+    if (!np) return;
+    free(fb->pixels);
+    fb->pixels = np;
+    fb->width  = w;
+    fb->height = h;
+    fb->sdl_scale = fb_pick_scale(w, h);
+
+#ifdef MAYN_SDL2
+    if (fb->sdl_win && fb->sdl_ren) {
+        char title[64];
+        snprintf(title, sizeof(title), "MAYN SoC Display (%dx%d)", w, h);
+        SDL_SetWindowTitle((SDL_Window *)fb->sdl_win, title);
+        SDL_SetWindowSize((SDL_Window *)fb->sdl_win, w * fb->sdl_scale, h * fb->sdl_scale);
+        if (fb->sdl_tex) SDL_DestroyTexture((SDL_Texture *)fb->sdl_tex);
+        fb->sdl_tex = SDL_CreateTexture((SDL_Renderer *)fb->sdl_ren,
+                                        SDL_PIXELFORMAT_ARGB8888,
+                                        SDL_TEXTUREACCESS_STREAMING, w, h);
+    }
+#endif
+}
+
 void mod_fb_init(mod_fb_t *fb, int gui_enabled, const char *ppm_out_path, mod_input_t *input) {
     memset(fb, 0, sizeof(*fb));
     fb->gui_enabled = gui_enabled;
@@ -113,14 +148,17 @@ void mod_fb_init(mod_fb_t *fb, int gui_enabled, const char *ppm_out_path, mod_in
     fb->input = input;
     fb->reg_color = 0x00FFFFFF;
     fb->reg_bg = 0x01000000; /* transparent by default */
+    mod_fb_set_mode(fb, FB_DEFAULT_WIDTH, FB_DEFAULT_HEIGHT);
 
 #ifdef MAYN_SDL2
     if (gui_enabled) {
         if (SDL_Init(SDL_INIT_VIDEO) == 0) {
+            char title[64];
+            snprintf(title, sizeof(title), "MAYN SoC Display (%dx%d)", fb->width, fb->height);
             SDL_Window *w = SDL_CreateWindow(
-                "MAYN SoC Display (256x192)",
+                title,
                 SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                FB_WIDTH * 3, FB_HEIGHT * 3,
+                fb->width * fb->sdl_scale, fb->height * fb->sdl_scale,
                 SDL_WINDOW_SHOWN
             );
             if (w) {
@@ -128,10 +166,11 @@ void mod_fb_init(mod_fb_t *fb, int gui_enabled, const char *ppm_out_path, mod_in
                 if (!r) r = SDL_CreateRenderer(w, -1, SDL_RENDERER_SOFTWARE);
                 SDL_Texture *t = r ? SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888,
                                                        SDL_TEXTUREACCESS_STREAMING,
-                                                       FB_WIDTH, FB_HEIGHT) : NULL;
+                                                       fb->width, fb->height) : NULL;
                 fb->sdl_win = w;
                 fb->sdl_ren = r;
                 fb->sdl_tex = t;
+                SDL_StartTextInput();
             }
         }
     }
@@ -146,35 +185,49 @@ void mod_fb_poll(mod_fb_t *fb) {
         if (e.type == SDL_QUIT) {
             fb->quit_requested = 1;
             mod_input_push(fb->input, ((uint32_t)EV_QUIT << 24));
-        } else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
-            uint32_t et = (e.type == SDL_KEYDOWN) ? EV_KEY_DOWN : EV_KEY_UP;
-            uint32_t code = (uint32_t)e.key.keysym.sym;
-            if (code == SDLK_UP) code = 0x100;
-            else if (code == SDLK_DOWN) code = 0x101;
-            else if (code == SDLK_LEFT) code = 0x102;
-            else if (code == SDLK_RIGHT) code = 0x103;
-            else code &= 0xFFFF;
-            mod_input_push(fb->input, (et << 24) | code);
+        } else if (e.type == SDL_TEXTINPUT) {
+            for (const char *p = e.text.text; *p; p++) {
+                unsigned char ch = (unsigned char)*p;
+                if (ch >= 32 && ch < 127) {
+                    mod_input_push(fb->input, ((uint32_t)EV_KEY_DOWN << 24) | (uint32_t)ch);
+                }
+            }
+        } else if (e.type == SDL_KEYDOWN) {
+            SDL_Keycode sym = e.key.keysym.sym;
+            uint32_t code = 0;
+            if (sym == SDLK_UP) code = 0x100;
+            else if (sym == SDLK_DOWN) code = 0x101;
+            else if (sym == SDLK_LEFT) code = 0x102;
+            else if (sym == SDLK_RIGHT) code = 0x103;
+            else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) code = 10;
+            else if (sym == SDLK_BACKSPACE) code = 8;
+            else if (sym == SDLK_TAB) code = 9;
+            else if (sym == SDLK_ESCAPE) code = 27;
+            else if ((e.key.keysym.mod & KMOD_CTRL) && sym >= 'a' && sym <= 'z') code = (uint32_t)(sym - 'a' + 1);
+            if (code != 0) mod_input_push(fb->input, ((uint32_t)EV_KEY_DOWN << 24) | code);
         } else if (e.type == SDL_MOUSEMOTION) {
-            int mx = e.motion.x / 3;
-            int my = e.motion.y / 3;
+            int sc = fb->sdl_scale > 0 ? fb->sdl_scale : 1;
+            int mx = e.motion.x / sc;
+            int my = e.motion.y / sc;
             if (mx < 0) mx = 0;
-            if (mx >= FB_WIDTH) mx = FB_WIDTH - 1;
+            if (mx >= fb->width) mx = fb->width - 1;
             if (my < 0) my = 0;
-            if (my >= FB_HEIGHT) my = FB_HEIGHT - 1;
+            if (my >= fb->height) my = fb->height - 1;
             mod_input_push(fb->input, ((uint32_t)EV_MOUSE_MOVE << 24) |
-                                      ((uint32_t)my << 8) | (uint32_t)mx);
+                                      (((uint32_t)my & 0xFFFu) << 12) | ((uint32_t)mx & 0xFFFu));
         } else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {
-            uint32_t et = (e.type == SDL_MOUSEBUTTONDOWN) ? EV_MOUSE_DOWN : EV_MOUSE_UP;
-            int mx = e.button.x / 3;
-            int my = e.button.y / 3;
+            uint32_t et = (e.type == SDL_MOUSEBUTTONDOWN)
+                          ? ((e.button.button == SDL_BUTTON_RIGHT) ? 7u : (uint32_t)EV_MOUSE_DOWN)
+                          : (uint32_t)EV_MOUSE_UP;
+            int sc = fb->sdl_scale > 0 ? fb->sdl_scale : 1;
+            int mx = e.button.x / sc;
+            int my = e.button.y / sc;
             if (mx < 0) mx = 0;
-            if (mx >= FB_WIDTH) mx = FB_WIDTH - 1;
+            if (mx >= fb->width) mx = fb->width - 1;
             if (my < 0) my = 0;
-            if (my >= FB_HEIGHT) my = FB_HEIGHT - 1;
-            uint32_t btn = (e.button.button == SDL_BUTTON_RIGHT) ? 2 : 1;
-            mod_input_push(fb->input, (et << 24) | (btn << 16) |
-                                      ((uint32_t)my << 8) | (uint32_t)mx);
+            if (my >= fb->height) my = fb->height - 1;
+            mod_input_push(fb->input, (et << 24) |
+                                      (((uint32_t)my & 0xFFFu) << 12) | ((uint32_t)mx & 0xFFFu));
         }
     }
 #else
@@ -185,8 +238,8 @@ void mod_fb_poll(mod_fb_t *fb) {
 static void fb_present(mod_fb_t *fb) {
     fb->frame_count++;
 #ifdef MAYN_SDL2
-    if (fb->sdl_ren && fb->sdl_tex) {
-        SDL_UpdateTexture((SDL_Texture *)fb->sdl_tex, NULL, fb->pixels, FB_WIDTH * (int)sizeof(uint32_t));
+    if (fb->sdl_ren && fb->sdl_tex && fb->pixels) {
+        SDL_UpdateTexture((SDL_Texture *)fb->sdl_tex, NULL, fb->pixels, fb->width * (int)sizeof(uint32_t));
         SDL_RenderClear((SDL_Renderer *)fb->sdl_ren);
         SDL_RenderCopy((SDL_Renderer *)fb->sdl_ren, (SDL_Texture *)fb->sdl_tex, NULL, NULL);
         SDL_RenderPresent((SDL_Renderer *)fb->sdl_ren);
@@ -196,21 +249,22 @@ static void fb_present(mod_fb_t *fb) {
 }
 
 static void fb_fill_rect(mod_fb_t *fb, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t col) {
-    if (w <= 0 || h <= 0) return;
+    if (!fb->pixels || w <= 0 || h <= 0) return;
     int32_t x0 = x < 0 ? 0 : x;
     int32_t y0 = y < 0 ? 0 : y;
     int32_t x1 = x + w;
     int32_t y1 = y + h;
-    if (x1 > FB_WIDTH)  x1 = FB_WIDTH;
-    if (y1 > FB_HEIGHT) y1 = FB_HEIGHT;
+    if (x1 > fb->width)  x1 = fb->width;
+    if (y1 > fb->height) y1 = fb->height;
     uint32_t px = 0xFF000000u | (col & 0x00FFFFFFu);
     for (int32_t yy = y0; yy < y1; yy++) {
-        uint32_t *row = &fb->pixels[yy * FB_WIDTH];
+        uint32_t *row = &fb->pixels[yy * fb->width];
         for (int32_t xx = x0; xx < x1; xx++) row[xx] = px;
     }
 }
 
 static void fb_draw_char(mod_fb_t *fb, int32_t x, int32_t y, uint32_t ch) {
+    if (!fb->pixels) return;
     if (ch < 32 || ch > 127) ch = '?';
     const uint8_t *glyph = FONT8X8[ch - 32];
     uint32_t fg = 0xFF000000u | (fb->reg_color & 0x00FFFFFFu);
@@ -218,26 +272,27 @@ static void fb_draw_char(mod_fb_t *fb, int32_t x, int32_t y, uint32_t ch) {
     uint32_t bg = 0xFF000000u | (fb->reg_bg & 0x00FFFFFFu);
     for (int row = 0; row < 8; row++) {
         int32_t yy = y + row;
-        if (yy < 0 || yy >= FB_HEIGHT) continue;
+        if (yy < 0 || yy >= fb->height) continue;
         uint8_t bits = glyph[row];
         for (int col = 0; col < 8; col++) {
             int32_t xx = x + col;
-            if (xx < 0 || xx >= FB_WIDTH) continue;
+            if (xx < 0 || xx >= fb->width) continue;
             if (bits & (0x80u >> col)) {
-                fb->pixels[yy * FB_WIDTH + xx] = fg;
+                fb->pixels[yy * fb->width + xx] = fg;
             } else if (bg_opaque) {
-                fb->pixels[yy * FB_WIDTH + xx] = bg;
+                fb->pixels[yy * fb->width + xx] = bg;
             }
         }
     }
 }
 
 void mod_fb_save_ppm(const mod_fb_t *fb, const char *path) {
-    if (!path) return;
+    if (!path || !fb->pixels) return;
     FILE *f = fopen(path, "wb");
     if (!f) { perror(path); return; }
-    fprintf(f, "P6\n%d %d\n255\n", FB_WIDTH, FB_HEIGHT);
-    for (int i = 0; i < FB_PIXELS; i++) {
+    fprintf(f, "P6\n%d %d\n255\n", fb->width, fb->height);
+    int total = fb->width * fb->height;
+    for (int i = 0; i < total; i++) {
         uint32_t px = fb->pixels[i];
         uint8_t rgb[3] = {
             (uint8_t)((px >> 16) & 0xFF),
@@ -259,16 +314,19 @@ void mod_fb_close(mod_fb_t *fb) {
     if (fb->sdl_win) SDL_DestroyWindow((SDL_Window *)fb->sdl_win);
     if (fb->gui_enabled) SDL_Quit();
 #endif
+    free(fb->pixels);
+    fb->pixels = NULL;
 }
 
 bus_status_t mod_fb_read(mod_fb_t *fb, mayn_word_t offset, mayn_word_t *val) {
-    if (offset >= FB_VRAM_BASE && offset < FB_VRAM_BASE + FB_PIXELS) {
+    uint64_t npix = (uint64_t)fb->width * (uint64_t)fb->height;
+    if (fb->pixels && offset >= FB_VRAM_BASE && (uint64_t)(offset - FB_VRAM_BASE) < npix) {
         *val = fb->pixels[offset - FB_VRAM_BASE] & 0x00FFFFFFu;
         return BUS_OK;
     }
     switch (offset) {
-        case 0x00: *val = FB_WIDTH; return BUS_OK;
-        case 0x01: *val = FB_HEIGHT; return BUS_OK;
+        case 0x00: *val = (mayn_word_t)fb->width; return BUS_OK;
+        case 0x01: *val = (mayn_word_t)fb->height; return BUS_OK;
         case 0x03: *val = fb->frame_count; return BUS_OK;
         case 0x04: *val = (mayn_word_t)(mayn_sword_t)fb->reg_x; return BUS_OK;
         case 0x05: *val = (mayn_word_t)(mayn_sword_t)fb->reg_y; return BUS_OK;
@@ -277,12 +335,15 @@ bus_status_t mod_fb_read(mod_fb_t *fb, mayn_word_t offset, mayn_word_t *val) {
         case 0x08: *val = fb->reg_color; return BUS_OK;
         case 0x09: *val = fb->reg_bg; return BUS_OK;
         case 0x0A: *val = fb->reg_char; return BUS_OK;
+        case 0x0B: *val = FB_MAX_WIDTH; return BUS_OK;
+        case 0x0C: *val = FB_MAX_HEIGHT; return BUS_OK;
         default:   *val = 0; return BUS_OK;
     }
 }
 
 bus_status_t mod_fb_write(mod_fb_t *fb, mayn_word_t offset, mayn_word_t val) {
-    if (offset >= FB_VRAM_BASE && offset < FB_VRAM_BASE + FB_PIXELS) {
+    uint64_t npix = (uint64_t)fb->width * (uint64_t)fb->height;
+    if (fb->pixels && offset >= FB_VRAM_BASE && (uint64_t)(offset - FB_VRAM_BASE) < npix) {
         fb->pixels[offset - FB_VRAM_BASE] = 0xFF000000u | ((uint32_t)val & 0x00FFFFFFu);
         return BUS_OK;
     }
@@ -291,12 +352,14 @@ bus_status_t mod_fb_write(mod_fb_t *fb, mayn_word_t offset, mayn_word_t val) {
             if (val == 1) {
                 fb_present(fb);
             } else if (val == 2) {
-                fb_fill_rect(fb, 0, 0, FB_WIDTH, FB_HEIGHT, fb->reg_color);
+                fb_fill_rect(fb, 0, 0, fb->width, fb->height, fb->reg_color);
             } else if (val == 3) {
                 fb_fill_rect(fb, fb->reg_x, fb->reg_y, fb->reg_w, fb->reg_h, fb->reg_color);
             } else if (val == 4) {
                 fb_draw_char(fb, fb->reg_x, fb->reg_y, fb->reg_char);
                 fb->reg_x += 8;
+            } else if (val == 5) {
+                mod_fb_set_mode(fb, fb->reg_w, fb->reg_h);
             }
             return BUS_OK;
         case 0x04: fb->reg_x = (int32_t)val; return BUS_OK;
