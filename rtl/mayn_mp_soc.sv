@@ -138,7 +138,10 @@ module mayn_mp_soc #(
 
             // Per-core Interrupt Controller (0x0038..0x003F)
             logic [XLEN-1:0] int_vec, int_enable, int_pend, int_period, int_cnt, int_saved_ip;
-            logic [XLEN-1:0] int_fault_vec, int_fault_addr;
+            /* verilator lint_off UNUSEDSIGNAL */
+            logic [XLEN-1:0] int_fault_vec;
+            /* verilator lint_on UNUSEDSIGNAL */
+            logic [XLEN-1:0] int_fault_addr;
             logic            int_in_irq, core_irq_ack;
             logic [XLEN-1:0] core_irq_saved_ip;
             wire             core_irq_req  = !int_in_irq && (int_vec != '0) && ((int_pend & int_enable) != '0);
@@ -306,8 +309,8 @@ module mayn_mp_soc #(
                     4'h5: cctrl_rdata[c] = int_enable;
                     4'h6: cctrl_rdata[c] = {{(XLEN-16){1'b0}}, cctrl_load_addr};
                     4'h8: cctrl_rdata[c] = XLEN'(32'h4D534F43); // "MSOC" topology magic
-                    4'h9: cctrl_rdata[c] = XLEN'((N_CORES & 8'hFF) | ((N_MBOX & 8'hFF) << 8) | (1 << 16) | ((HAS_SD ? 1 : 0) << 24));
-                    4'hA: cctrl_rdata[c] = XLEN'((N_DIV & 8'hFF) | ((N_FPU & 8'hFF) << 8) | ((N_XALU & 8'hFF) << 16) | (((HAS_DMA ? 1 : 0) | (HAS_FB ? 2 : 0) | (HAS_PS2 ? 4 : 0)) << 24));
+                    4'h9: cctrl_rdata[c] = XLEN'(32'((N_CORES & 32'hFF) | ((N_MBOX & 32'hFF) << 8) | (32'd1 << 16) | ((HAS_SD ? 32'd1 : 32'd0) << 24)));
+                    4'hA: cctrl_rdata[c] = XLEN'(32'((N_DIV & 32'hFF) | ((N_FPU & 32'hFF) << 8) | ((N_XALU & 32'hFF) << 16) | (((HAS_DMA ? 32'd1 : 32'd0) | (HAS_FB ? 32'd2 : 32'd0) | (HAS_PS2 ? 32'd4 : 32'd0)) << 24)));
                     4'hB: cctrl_rdata[c] = XLEN'(SHRAM_WORDS);
                     4'hC: cctrl_rdata[c] = XLEN'(LOCAL_WORDS);
                     4'hD: cctrl_rdata[c] = XLEN'(256 | (192 << 16));
@@ -369,7 +372,9 @@ module mayn_mp_soc #(
             wire d_remote = dmem_valid[c] && (dmem_addr[c] >= WIN_SIZE);
             wire i_remote = imem_valid[c] && (imem_addr[c] >= WIN_SIZE);
 
+            /* verilator lint_off UNUSEDSIGNAL */
             wire [WIN_BITS+2:0] r_addr = d_remote ? dmem_addr[c][WIN_BITS+2:0] : imem_addr[c][WIN_BITS+2:0];
+            /* verilator lint_on UNUSEDSIGNAL */
             wire [2:0]          r_win  = r_addr[WIN_BITS+2:WIN_BITS] - 3'd1;
 
             assign rem_req[c]     = (d_remote || i_remote) && win_valid[c][r_win];
