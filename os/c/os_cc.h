@@ -17,12 +17,19 @@
 #define OS_CC_H
 
 #define JIT_CAP 1024
+#define MEXE_MAGIC 0x4D584531 /* "MXE1" */
+#define MEXE_VERSION 1
+#define MEXE_MAX_REQ 4
+#define MEXE_REQ_WORDS 7
+#define MEXE_HEADER_WORDS (6 + MEXE_MAX_REQ * MEXE_REQ_WORDS)
 int  g_jit[JIT_CAP];
 int *g_jit_out = 0;
 int  g_jit_cap = JIT_CAP;
 int  g_jit_len = 0;
 int  g_jit_is64 = 0;
 int  g_jit_err = 0;
+int  g_exe_req_count = 0;
+int  g_exe_req[28];
 
 /* Register IDs & relative selectors */
 #define CC_IP 0
@@ -210,6 +217,28 @@ static void oc_primary(void) {
         char nm[16];
         strcpy_lim(nm, oc_id, 16);
         oc_next();
+        if (streq(nm, "mayn_require") && oc_tok == OT_LP) {
+            int vals[MEXE_REQ_WORDS];
+            int k;
+            oc_next();
+            for (k = 0; k < MEXE_REQ_WORDS; k++) {
+                if (oc_tok != OT_NUM) { g_jit_err = 1; return; }
+                vals[k] = oc_num;
+                oc_next();
+                if (k + 1 < MEXE_REQ_WORDS) {
+                    if (oc_tok != OT_COMMA) { g_jit_err = 1; return; }
+                    oc_next();
+                }
+            }
+            if (oc_tok != OT_RP) { g_jit_err = 1; return; }
+            oc_next();
+            if (oc_tok == OT_SEMI) oc_next();
+            if (g_exe_req_count >= MEXE_MAX_REQ) { g_jit_err = 1; return; }
+            for (k = 0; k < MEXE_REQ_WORDS; k++)
+                g_exe_req[g_exe_req_count * MEXE_REQ_WORDS + k] = vals[k];
+            g_exe_req_count++;
+            return;
+        }
         if (oc_tok == OT_LP) {
             oc_next();
             if (streq(nm, "putc")) {
@@ -464,6 +493,7 @@ static int oc_compile_to(const char *src, int *out_buf, int cap) {
     g_jit_is64 = ((one << 31) > 0);
     g_jit_len  = 0;
     g_jit_err  = 0;
+    g_exe_req_count = 0;
     oc_nvars   = 0;
     oc_nret    = 0;
     oc_src     = src;
@@ -515,10 +545,35 @@ static int oc_compile_to(const char *src, int *out_buf, int cap) {
     return g_jit_len;
 }
 
+static int oc_compile_exe_to(const char *src, int *out_buf, int cap) {
+    int i, payload;
+    if (cap <= MEXE_HEADER_WORDS) return -1;
+    payload = oc_compile_to(src, out_buf + MEXE_HEADER_WORDS, cap - MEXE_HEADER_WORDS);
+    if (payload < 0) return -1;
+    for (i = 0; i < MEXE_HEADER_WORDS; i++) out_buf[i] = 0;
+    out_buf[0] = MEXE_MAGIC;
+    out_buf[1] = MEXE_VERSION;
+    out_buf[2] = MEXE_HEADER_WORDS;
+    out_buf[3] = MEXE_HEADER_WORDS;
+    out_buf[4] = g_exe_req_count;
+    out_buf[5] = payload;
+    for (i = 0; i < g_exe_req_count * MEXE_REQ_WORDS; i++) out_buf[6 + i] = g_exe_req[i];
+    return MEXE_HEADER_WORDS + payload;
+}
+
 static int oc_compile_and_run(const char *src) {
     int n = oc_compile_to(src, g_jit, JIT_CAP);
     if (n < 0) return -1;
+    resource_req_t req[MEXE_MAX_REQ];
+    for (int i = 0; i < g_exe_req_count; i++) {
+        int *p = &g_exe_req[i * MEXE_REQ_WORDS];
+        req[i].class_id = p[0]; req[i].minimum = p[1]; req[i].preferred = p[2];
+        req[i].maximum = p[3]; req[i].first_window = p[4] == 255 ? RES_ANY_WINDOW : p[4];
+        req[i].flags = p[5]; req[i].capabilities = p[6];
+    }
+    if (resource_bind(0, req, g_exe_req_count) < 0) { prints("cc: resources unavailable\n"); return -1; }
     int res = call_addr((int)g_jit);
+    resource_release(0);
     prints("=> ");
     print_int(res);
     putc('\n');

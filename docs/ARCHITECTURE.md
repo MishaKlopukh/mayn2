@@ -89,7 +89,7 @@ Each core has a private 64K-word local window (`0x0000..0xFFFF`). Addresses `0x0
 
 ## 4. Programmable Muxer & Virtual Segmentation
 
-Addresses `>= WIN_SIZE` are decoded through the core's **8 Muxer Windows** (`win = addr[WIN_BITS+2:WIN_BITS] - 1`, where `WIN_BITS = 20` / `1Mw` on **MAYN64** and `WIN_BITS = 19` / `512Kw` on **MAYN32**; overrideable with `-w` in the emulator and discoverable at CoreCtrl register `0x0E`):
+Addresses `>= WIN_SIZE` are decoded through the core's **8 Muxer Windows** (`win = addr[WIN_BITS+2:WIN_BITS] - 1`, where `WIN_BITS = 20` / `1Mw` on **MAYN64** and `WIN_BITS = 19` / `512Kw` on **MAYN32**; overrideable with `-w` in the emulator and discoverable at System Control offset `0x0005`):
 
 | MAYN64 Virtual Range | MAYN32 Virtual Range | Window | Default Reset Mapping |
 |---|---|---|---|
@@ -109,7 +109,7 @@ Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts th
 | `0x100` | **Shared SRAM** | Both | `0x0000..0xFFFE`: Shared word RAM. `0xFFFF`: Hardware atomic test-and-set `LOCK` (read returns old value & sets `1`; write `0` releases). |
 | `0x200..0x207` | **Mailboxes** | Both | `0x00`: `TX` (W: push word, stalls if full), `0x01`: `RX` (R: pop word, stalls if empty), `0x02`: `STATUS` (R: `[15:0]` = fill count, `bit 16` = empty, `bit 17` = full). 64-entry FWFT FIFO per mailbox. |
 | `0x300` | **Shared UART** | Both | `0x00`: `TX` (W), `0x01`: `RX` (R), `0x02`: `STATUS` (R). Allows worker cores to print to console. |
-| `0x380..0x38F` | **Core Control & IPI** (`0x380 + k`) | Both | `0x00`: `CORE_RST` (R/W: `1`=reset, `0`=boot), `0x01`: `CORE_HALTED` (R), `0x02`: `CORE_IPI` (W), `0x03..0x05`: remote INTC, `0x06..0x07`: LRAM loader, `0x08..0x0E`: topology, `0x0F`: `SMALL_CORE_MASK` (bit `k` identifies `mayn_core_small`). |
+| `0x380` | **Shared System Control** | Both | Global header at `0x0000`, per-core blocks at `0x0100 + k*0x20`, and resource descriptors at `0x1000 + i*8`; details below. |
 | `0x400` | **Storage** | Both | **Emu (`mod_blk`, high-level LBA):** `0x00`: `BLK_LBA` (R/W), `0x01`: `BLK_CMD` (W: `1`=READ, `2`=WRITE), `0x02`: `BLK_STATUS` (R: `0`=OK), `0x03`: `BLK_COUNT` (R), `0x100..0x1FF`: 256-word block buffer. **RTL (`mayn_spi_sd`, raw MicroSD SPI):** `0x00`: `SD_STATUS`, `0x01`: `SD_CS`, `0x02`: `SD_CLKDIV`, `0x03`: `SD_XFER` (8-bit Mode-0 SPI, stalls on read until done), `0x100..0x17F`: 512B sector buffer. |
 | `0x500` | **DMA Engine** | Both | `0x00`: `DMA_SRC`, `0x01`: `DMA_DST`, `0x02`: `DMA_LEN`, `0x03`: `DMA_VAL` (fill value), `0x04`: `DMA_CTRL` (`1`=COPY, `2`=FILL), `0x05`: `DMA_STATUS` (`0`=idle, `1`=busy). Runs autonomously on idle Shared SRAM cycles. |
 | `0x600..0x607` | **Divider** | Both | `0x00`: `DIV_A`, `0x01`: `DIV_B`, `0x04`: `UDIV`, `0x05`: `UMOD`, `0x06`: `SDIV`, `0x07`: `SMOD`. Iterative radix-2 in RTL (stalls `ready` until done). Up to 8 instances (`-D` in emu, `N_DIV` in RTL). |
@@ -123,14 +123,22 @@ Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts th
 
 ## 6. Boot & Multi-Core Bring-Up Architecture
 
-`mayn_mp_soc` supports heterogeneous cores through `SMALL_CORE_MASK`: a clear bit instantiates the standard pipelined `mayn_core`, while a set bit instantiates the compact sequential `mayn_core_small`. Both have the same MAYN32/MAYN64 ISA, memory map, interrupt behavior, and split-bus interface, so binaries are portable between them. Software can read Core Control offset `0x0F` to prefer latency-sensitive work on standard cores and background or throughput-parallel work on compact cores.
+### Shared System Control ABI
+
+System Control is one infrequently used shared tile, avoiding a complete tile endpoint and arbitration path per core. Its global words are `0x0000` magic `MSYS`, `0x0001` ABI version, `0x0002` core count, `0x0003` descriptor count, `0x0004` window count, `0x0005` window size, and `0x0006` shared-memory words.
+
+Core `k` uses block `0x0100 + k*0x20`: reset, halted, IPI, pending IRQ, IRQ vector/enable, loader address/data, core ID, implementation ID, capability bits, and LRAM capacity occupy words `0x00..0x0B`. Standard cores report implementation `1` / capability `0x100`; compact cores report `2` / `0x200`.
+
+Descriptor `i` uses `0x1000 + i*8`: 16-bit extensible class ID, instance number, physical tile ID, capability bits, capacity, and policy (`1` exclusive, `2` shared, `4` system). Standard classes are Core `1`, Memory `2`, Mailbox `3`, UART `4`, Storage `5`, DMA `6`, Divider `7`, FPU `8`, Display `9`, Input `10`, and Extra ALU `11`; vendor classes begin at `0x8000`. Class identity is therefore independent of physical tile numbering and adds only a constant address mux in System Control—not logic in every tile.
+
+`mayn_mp_soc` supports heterogeneous cores through `SMALL_CORE_MASK`: a clear bit instantiates the standard pipelined `mayn_core`, while a set bit instantiates the compact sequential `mayn_core_small`. Both have the same MAYN32/MAYN64 ISA, memory map, interrupt behavior, and split-bus interface, so binaries are portable between them. Software can use each core descriptor/capability word to prefer latency-sensitive work on standard cores and background or throughput-parallel work on compact cores.
 
 1. **Hardware Reset Vector:** On reset release, every core fetches word `0` of its private LRAM. If word `0 == 0`, the core enters `S_HALT`; otherwise `IP <= lram[0]` and execution begins.
 2. **Three FPGA Boot Modes** (configurable in `soc/*.toml` or `mayn_cfg --boot`):
    - **`uart`:** Empty BRAM; host streams `.bin` packets (`'M','Y', core_id, len_lo, len_hi, words...`) over USB-UART to `mayn_uart_boot.sv`, which holds `soc_rst_n` low during load and releases reset automatically.
    - **`standalone` (default):** Pre-bakes `build/boot_sd*.hex` (Stage-1 SD/UART bootloader) into Core 0's BRAM and `build/worker*.hex` into worker cores via `$readmemh`. Boots immediately on power-on with zero host PC, probes MicroSD (`Tile 0x400`), and still accepts live UART hot-reloads.
    - **`image`:** Pre-bakes `build/mayncos*.hex` + `build/worker*.hex` directly into BRAM for 0-ms instant-boot MAYN-C-OS on power-on.
-3. **Dynamic Core Boot & Hardware IPI:** Any running core can map another core `k` via `Tile 0x380 + k`, assert `CORE_RST = 1`, upload any binary directly into core `k`'s fast local LRAM via `CORE_LOAD_ADDR`/`CORE_LOAD_DATA`, pre-configure `CORE_INT_VEC`/`CORE_INT_EN`, release `CORE_RST = 0`, and deliver hardware IPIs via `CORE_IPI`.
+3. **Dynamic Core Boot & Hardware IPI:** Any running core can map Tile `0x380`, select core block `0x0100 + k*0x20`, assert `CORE_RST = 1`, upload a binary into core `k`'s fast local LRAM, configure interrupts, release reset, and deliver an IPI.
 
 ---
 

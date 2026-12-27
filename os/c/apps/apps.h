@@ -102,9 +102,9 @@ static void app_bench(void) {
     prints(" ("); print_int(t1 - t0); prints(" cyc)\n");
 }
 
-/* 3. Dynamic Core Boot + Hardware IPI App (Tile 0x380 + k)
+/* 3. Dynamic Core Boot + Hardware IPI App (shared System Control)
  * Core 0 synthesizes a native program + ISR, uploads it to Core k's private
- * LRAM via Tile 0x380+k, boots Core k, fires a hardware IPI, and verifies
+ * LRAM via the core block in shared System Control, boots Core k, fires an IPI, and verifies
  * that Core k executed the ISR and halted! */
 static void app_coreboot(int target_core) {
     if (target_core <= 0 || target_core >= core_count()) {
@@ -152,7 +152,7 @@ static void app_coreboot(int target_core) {
     prints("]: booted + IPI handled -> result="); print_int(res); putc('\n');
 }
 
-/* 4. Live Core Status Inspector (Tile 0x380 + k) */
+/* 4. Live Core Status Inspector (shared System Control) */
 static void app_cores(void) {
     int nc = core_count();
     int c;

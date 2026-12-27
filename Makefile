@@ -51,11 +51,12 @@ $(BUILD)/bin2hex: tools/bin2hex.c | $(BUILD)
 boot-hex: $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/bin2hex
 	$(BUILD)/mayn_as -o $(BUILD)/boot_sd64.bin os/boot_sd.masm
 	$(BUILD)/mayn_as -32 -o $(BUILD)/boot_sd32.bin os/boot_sd.masm
-	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
-	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
-	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/c/mayncos.c
-	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos.masm
-	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/worker64.bin os/worker.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/worker32.bin os/worker.masm
+	$(BUILD)/mayn_cc -O2 -D__MAYN64__=1 -o $(BUILD)/mayncos64.masm os/c/mayncos.c
+	$(BUILD)/mayn_cc -O2 -D__MAYN32__=1 -o $(BUILD)/mayncos32.masm os/c/mayncos.c
+	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos64.masm
+	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos32.masm
 	$(BUILD)/bin2hex -64 $(BUILD)/boot_sd64.bin $(BUILD)/boot_sd64.hex
 	$(BUILD)/bin2hex -32 $(BUILD)/boot_sd32.bin $(BUILD)/boot_sd32.hex
 	$(BUILD)/bin2hex -64 $(BUILD)/worker64.bin  $(BUILD)/worker64.hex
@@ -93,17 +94,17 @@ test: all test-addressing
 	$(BUILD)/mayn_as -32 -o $(BUILD)/03_32.bin examples/03_timer.masm
 	$(BUILD)/mayn32_emu -d $(BUILD)/03_32.bin
 	@echo "--- 04_multicore (64b & 32b) ---"
-	$(BUILD)/mayn_as -o $(BUILD)/04_c0.bin examples/04_multicore_core0.masm
-	$(BUILD)/mayn_as -o $(BUILD)/04_c1.bin examples/04_multicore_core1.masm
-	$(BUILD)/mayn_soc_emu -n 2 -c 0:$(BUILD)/04_c0.bin -c 1:$(BUILD)/04_c1.bin -d
-	$(BUILD)/mayn_as -32 -o $(BUILD)/04_c0_32.bin examples/04_multicore_core0.masm
-	$(BUILD)/mayn_as -32 -o $(BUILD)/04_c1_32.bin examples/04_multicore_core1.masm
-	$(BUILD)/mayn32_soc_emu -n 2 -c 0:$(BUILD)/04_c0_32.bin -c 1:$(BUILD)/04_c1_32.bin -d
+	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/04_c0.bin examples/04_multicore_core0.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/04_c1.bin examples/04_multicore_core1.masm
+	$(BUILD)/mayn_soc_emu -n 2 -c 0:$(BUILD)/04_c0.bin -c 1:$(BUILD)/04_c1.bin | grep '^M$$'
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/04_c0_32.bin examples/04_multicore_core0.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/04_c1_32.bin examples/04_multicore_core1.masm
+	$(BUILD)/mayn32_soc_emu -n 2 -c 0:$(BUILD)/04_c0_32.bin -c 1:$(BUILD)/04_c1_32.bin | grep '^M$$'
 	@echo "--- 05_provision_muxer (64b & 32b) ---"
-	$(BUILD)/mayn_as -o $(BUILD)/05.bin examples/05_provision_muxer.masm
-	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/05.bin -d
-	$(BUILD)/mayn_as -32 -o $(BUILD)/05_32.bin examples/05_provision_muxer.masm
-	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/05_32.bin -d
+	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/05.bin examples/05_provision_muxer.masm
+	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/05.bin | grep '^P$$'
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/05_32.bin examples/05_provision_muxer.masm
+	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/05_32.bin | grep '^P$$'
 
 FORTH64_SRCS = forth/pre.fth forth/arch64.fth forth/prims.fth forth/core.fth
 FORTH32_SRCS = forth/pre.fth forth/arch32.fth forth/prims.fth forth/core.fth
@@ -125,8 +126,8 @@ test-forth-soc: all forth
 	@cat $(FORTH32_SRCS) forth/soc.fth forth/test_soc.fth | $(BUILD)/mayn32_soc_emu -n 1 -s 65535 $(BUILD)/forth32.bin
 
 os-image: all forth
-	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
-	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/worker64.bin os/worker.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/worker32.bin os/worker.masm
 	@printf 'SAVE-IMAGE BYE\n' | cat $(FORTH64_SRCS) forth/soc.fth os/forth/maynos.fth - | $(BUILD)/mayn_soc_emu -n 1 -I $(BUILD)/maynos64.img $(BUILD)/forth64.bin
 	@printf 'SAVE-IMAGE BYE\n' | cat $(FORTH32_SRCS) forth/soc.fth os/forth/maynos.fth - | $(BUILD)/mayn32_soc_emu -n 1 -I $(BUILD)/maynos32.img $(BUILD)/forth32.bin
 
@@ -259,11 +260,12 @@ test-cc: all rtl-mp
 	$(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/c03_64.bin
 
 cos: all
-	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
-	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
-	$(BUILD)/mayn_cc -O2 -o $(BUILD)/mayncos.masm os/c/mayncos.c
-	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos.masm
-	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/worker64.bin os/worker.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/worker32.bin os/worker.masm
+	$(BUILD)/mayn_cc -O2 -D__MAYN64__=1 -o $(BUILD)/mayncos64.masm os/c/mayncos.c
+	$(BUILD)/mayn_cc -O2 -D__MAYN32__=1 -o $(BUILD)/mayncos32.masm os/c/mayncos.c
+	$(BUILD)/mayn_as -O2 -o $(BUILD)/mayncos64.bin $(BUILD)/mayncos64.masm
+	$(BUILD)/mayn_as -32 -O2 -o $(BUILD)/mayncos32.bin $(BUILD)/mayncos32.masm
 
 test-cos: cos rtl-mp
 	@rm -f $(BUILD)/cos_disk64.img $(BUILD)/cos_disk32.img
@@ -281,8 +283,8 @@ run-cos: cos
 	$(BUILD)/mayn_soc_emu -n 4 -G -c 0:$(BUILD)/mayncos64.bin -c 1:$(BUILD)/worker64.bin -c 2:$(BUILD)/worker64.bin -c 3:$(BUILD)/worker64.bin
 
 maynix: all
-	$(BUILD)/mayn_as -o $(BUILD)/worker64.bin os/worker.masm
-	$(BUILD)/mayn_as -32 -o $(BUILD)/worker32.bin os/worker.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/worker64.bin os/worker.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/worker32.bin os/worker.masm
 	$(MAKE) -C maynix all
 
 test-maynix: maynix rtl-mp

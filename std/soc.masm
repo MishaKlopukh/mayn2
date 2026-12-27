@@ -7,6 +7,20 @@
 .const MUX_OFFSET MUX_BASE + 2
 .const MUX_CTRL   MUX_BASE + 3
 
+// Shared System Control (Tile 0x380)
+.const TILE_SYSCTRL       0x380
+.const SYS_MAGIC          0x0000
+.const SYS_VERSION        0x0001
+.const SYS_CORE_COUNT     0x0002
+.const SYS_RESOURCE_COUNT 0x0003
+.const SYS_WINDOW_COUNT   0x0004
+.const SYS_WINDOW_SIZE    0x0005
+.const SYS_SHRAM_WORDS    0x0006
+.const SYS_CORE_BASE      0x0100
+.const SYS_CORE_STRIDE    0x0020
+.const SYS_RESOURCE_BASE  0x1000
+.const SYS_RESOURCE_STRIDE 8
+
 // Local Zero-Hop ALU (0x0010..0x001F)
 .const ALU_BASE   0x0010
 .const ALU_A      ALU_BASE + 0

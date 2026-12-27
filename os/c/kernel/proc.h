@@ -5,40 +5,45 @@
 #include "string.h"
 
 /* ============================================================================
- * Multi-Core Control & IPI (Tile 0x380+k), SMP Dispatch, and
+ * Multi-Core Control & IPI (shared System Control Tile 0x380), SMP Dispatch, and
  * Real Hardware-Timer Preemptive Multitasking Scheduler (INT_PERIOD + INT_RETI)
  * ============================================================================ */
 
 #define PROC_WIN        2
-#define PROC_BASE       0x30000
-#define MBOX0_BASE      0x20000
+#define PROC_BASE       (3 * WIN_SIZE)
+#define MBOX0_BASE      (2 * WIN_SIZE)
 #define SMP_JOB_BASE    (SHRAM_BASE + 0x100)
 
-/* ---- Hardware Core Control & IPI API (Tile 0x380 + k) ---- */
+/* ---- Hardware Core Control & IPI API (per-core blocks in Tile 0x380) ---- */
 
 static void core_ctrl_map(int cid) {
-    mux_map(PROC_WIN, TILE_CORE_CTRL0 + cid, 0);
+    (void)cid;
+    mux_map(PROC_WIN, TILE_SYSCTRL, 0);
 }
 
-static void core_hold_reset(int cid)    { core_ctrl_map(cid); poke(PROC_BASE + CCTRL_RST, 1); }
-static void core_release_reset(int cid) { core_ctrl_map(cid); poke(PROC_BASE + CCTRL_RST, 0); }
-static int  core_is_halted(int cid)     { core_ctrl_map(cid); return peek(PROC_BASE + CCTRL_HALTED); }
-static void core_send_ipi(int cid, int mask) { core_ctrl_map(cid); poke(PROC_BASE + CCTRL_IPI, mask); }
+static int core_ctrl_reg(int cid, int reg) {
+    return PROC_BASE + SYS_CORE_BASE + cid * SYS_CORE_STRIDE + reg;
+}
+
+static void core_hold_reset(int cid)    { core_ctrl_map(cid); poke(core_ctrl_reg(cid, CCTRL_RST), 1); }
+static void core_release_reset(int cid) { core_ctrl_map(cid); poke(core_ctrl_reg(cid, CCTRL_RST), 0); }
+static int  core_is_halted(int cid)     { core_ctrl_map(cid); return peek(core_ctrl_reg(cid, CCTRL_HALTED)); }
+static void core_send_ipi(int cid, int mask) { core_ctrl_map(cid); poke(core_ctrl_reg(cid, CCTRL_IPI), mask); }
 
 static void core_boot_program(int cid, int *code, int n_words, int entry_addr,
                               int irq_vec, int irq_en) {
     int i;
     core_ctrl_map(cid);
-    poke(PROC_BASE + CCTRL_RST, 1);
-    poke(PROC_BASE + CCTRL_LOAD_ADDR, 0);
-    poke(PROC_BASE + CCTRL_LOAD_DATA, entry_addr);
-    poke(PROC_BASE + CCTRL_LOAD_ADDR, entry_addr);
-    for (i = 0; i < n_words; i++) poke(PROC_BASE + CCTRL_LOAD_DATA, code[i]);
+    poke(core_ctrl_reg(cid, CCTRL_RST), 1);
+    poke(core_ctrl_reg(cid, CCTRL_LOAD_ADDR), 0);
+    poke(core_ctrl_reg(cid, CCTRL_LOAD_DATA), entry_addr);
+    poke(core_ctrl_reg(cid, CCTRL_LOAD_ADDR), entry_addr);
+    for (i = 0; i < n_words; i++) poke(core_ctrl_reg(cid, CCTRL_LOAD_DATA), code[i]);
     if (irq_vec != 0) {
-        poke(PROC_BASE + CCTRL_INT_VEC, irq_vec);
-        poke(PROC_BASE + CCTRL_INT_EN, irq_en);
+        poke(core_ctrl_reg(cid, CCTRL_INT_VEC), irq_vec);
+        poke(core_ctrl_reg(cid, CCTRL_INT_EN), irq_en);
     }
-    poke(PROC_BASE + CCTRL_RST, 0);
+    poke(core_ctrl_reg(cid, CCTRL_RST), 0);
 }
 
 /* ---- Mailbox SMP Worker Dispatch (Cores running os/worker.masm) ---- */
@@ -121,9 +126,12 @@ static void proc_init(void) {
     g_cur_pid = 0;
     g_sched_irqs = 0;
     g_sched_switches = 0;
+    resource_init();
+    mux_context_capture(0);
 }
 
 static void proc_exit_current(void) {
+    resource_release(g_cur_pid);
     g_proc_state[g_cur_pid] = 0;
     /* Spin until next timer tick preempts away to another READY process */
     while (1) {}
@@ -145,6 +153,7 @@ static int proc_spawn(const char *name, int entry_addr) {
             g_proc_alua[pid]  = 0;
             g_proc_alub[pid]  = 0;
             g_proc_ticks[pid] = 0;
+            resource_release(pid);
             g_proc_state[pid] = 1;
             return pid;
         }
@@ -188,6 +197,7 @@ static void sched_tick_c(void) {
     if (next != cur) {
         g_sched_switches++;
         g_cur_pid = next;
+        mux_context_restore(next);
     }
 
     g_isr_ip   = g_proc_ip[g_cur_pid];

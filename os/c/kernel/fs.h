@@ -13,7 +13,7 @@
 #define FS_DATA_MAX  192
 
 #define BLK_WIN      3
-#define BLK_BASE     0x40000
+#define BLK_BASE     (4 * WIN_SIZE)
 #define BLK_LBA      (BLK_BASE + 0)
 #define BLK_CMD      (BLK_BASE + 1)
 #define BLK_STATUS   (BLK_BASE + 2)

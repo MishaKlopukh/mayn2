@@ -12,7 +12,7 @@
  *   +5: WAIT (blocking read until idle)
  */
 #define DMA_WIN    4
-#define DMA_BASE   0x50000
+#define DMA_BASE   (5 * WIN_SIZE)
 
 static void dma_wait(void) {
     while (peek(DMA_BASE + 4) != 0) {}

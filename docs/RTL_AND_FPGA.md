@@ -27,7 +27,7 @@ All active multi-core RTL modules are **Verilator 5 `-Wall` clean** (zero warnin
 | `rtl/mayn_sdram.sv` | **16-bit SDRAM Controller + Direct-Mapped BRAM Cache.** Full `MT48LC16M16` (ULX3S 32 MB) init/refresh/burst FSM with 1-cycle BRAM read-hit cache. |
 | `rtl/mayn_uart.sv` | **115200-baud 8N1 UART TX/RX.** |
 | `rtl/mayn_uart_boot.sv` | **Hardware USB-UART Program Loader.** Streams `'M','Y', core_id, len, words...` into any core's LRAM while holding `soc_rst_n` low, then releases reset. |
-| `rtl/mayn_mp_soc.sv` | **Top-Level Multi-Core SoC.** Parameterized `XLEN`, `N_CORES` (1..16), per-core `SMALL_CORE_MASK`, tile counts/features, boot images, parallel per-tile crossbar, and mappable Core Control & IPI tiles (`0x380 + k`). |
+| `rtl/mayn_mp_soc.sv` | **Top-Level Multi-Core SoC.** Parameterized `XLEN`, `N_CORES` (1..16), per-core `SMALL_CORE_MASK`, tile counts/features, boot images, parallel per-tile crossbar, and one shared System Control/resource-discovery tile (`0x380`). |
 | `rtl/mayn_fpga_top.sv` | **FPGA Top-Level Shell.** Reads `rtl/mayn_soc_cfg.svh` under `-DMAYN_USE_CFG` and connects `mayn_mp_soc` + `mayn_uart` + `mayn_uart_boot` to physical pins. |
 
 ---
@@ -135,7 +135,7 @@ make config                                                    # Interactive TUI
 ./build/mayn_cfg --list-mods                                   # Show all RTL, I/O, and accelerator tiles
 ```
 
-The older `[soc] cores = N` form remains supported and selects `N` standard `mayn_core` instances. Core groups are ordered by core ID. Generated RTL uses `MAYN_CFG_SMALL_CORE_MASK`; Core Control register `0x0F` exposes the mask to software. The C emulator is ISA-functional and treats both implementations identically while retaining the mask in the generated manifest.
+The older `[soc] cores = N` form remains supported and selects `N` standard `mayn_core` instances. Core groups are ordered by core ID. Generated RTL uses `MAYN_CFG_SMALL_CORE_MASK`; each System Control core block reports its implementation ID and capabilities. The C emulator is ISA-functional and treats both implementations identically while retaining the mask in the generated manifest.
 
 ---
 

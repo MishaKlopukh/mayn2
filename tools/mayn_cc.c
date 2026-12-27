@@ -2371,15 +2371,23 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "-O0") == 0) opt_level = 0;
         else if (strcmp(argv[i], "-O1") == 0) opt_level = 1;
         else if (strcmp(argv[i], "-O2") == 0) opt_level = 2;
+        else if (strncmp(argv[i], "-D", 2) == 0 && argv[i][2]) {
+            char def[128];
+            char *eq;
+            snprintf(def, sizeof(def), "%s", argv[i] + 2);
+            eq = strchr(def, '=');
+            if (eq) { *eq = 0; pp_define(def, eq + 1); }
+            else pp_define(def, "1");
+        }
         else if (argv[i][0] == '-') {
-            fprintf(stderr, "Usage: %s [-O0|-O2] [--org addr] [--sp addr] [--soc path] [-o out.masm] input.c\n", argv[0]);
+            fprintf(stderr, "Usage: %s [-O0|-O2] [-Dname[=value]] [--org addr] [--sp addr] [--soc path] [-o out.masm] input.c\n", argv[0]);
             return 1;
         } else {
             in_path = argv[i];
         }
     }
     if (!in_path) {
-        fprintf(stderr, "Usage: %s [-O0|-O2] [--org addr] [--sp addr] [--soc path] [-o out.masm] input.c\n", argv[0]);
+        fprintf(stderr, "Usage: %s [-O0|-O2] [-Dname[=value]] [--org addr] [--sp addr] [--soc path] [-o out.masm] input.c\n", argv[0]);
         return 1;
     }
 

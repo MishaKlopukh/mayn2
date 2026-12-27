@@ -1,7 +1,7 @@
 // Example 04 (Core 0): Multi-Core Producer
 // Demonstrates:
-//   - Writing to Shared SRAM (window 0, mapped by default to tile 0x100 @ 0x10000)
-//   - Sending a message over Mailbox 0 TX (window 1, tile 0x200 @ 0x20000)
+//   - Writing to Shared SRAM (window 0, mapped by default at WIN_SIZE)
+//   - Sending a message over Mailbox 0 TX (window 1 at 2 * WIN_SIZE)
 //   - Acquiring/releasing the Shared SRAM atomic test-and-set LOCK (offset == shared_cells)
 
 .org 0
@@ -9,8 +9,8 @@
 
 .include "../std/soc.masm"
 
-.const SHRAM   0x10000
-.const MBOX_TX 0x20000
+.const SHRAM   WIN_SIZE
+.const MBOX_TX WIN_SIZE * 2
 
 .org 0x40
 main:

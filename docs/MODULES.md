@@ -23,7 +23,7 @@ All MAYN modules expose a uniform word-addressed `req`/`we`/`offset`/`wdata`/`rd
 | `0x100` | **Shared SRAM** | Dual-port shared RAM (`0x0000..0xFFFE`) + atomic test-and-set `LOCK` (`0xFFFF`). |
 | `0x200..0x207` | **Mailboxes** | 64-entry FWFT FIFOs: `0x00` `TX` (W), `0x01` `RX` (R), `0x02` `STATUS` (`[15:0]=count`, `bit 16=empty`, `bit 17=full`). |
 | `0x300` | **Shared UART** | Console TX/RX accessible from worker cores. |
-| `0x380..0x38F` | **Core Control & IPI** (`0x380 + k`) | Remote reset/halt/IPI (`0x00..0x02`), INTC config (`0x03..0x05`), private LRAM loader (`0x06..0x07`), topology (`0x08..0x0E`), and heterogeneous `SMALL_CORE_MASK` (`0x0F`). |
+| `0x380` | **Shared System Control** | Global ABI/topology header, per-core reset/IPI/LRAM-loader blocks at `0x0100 + core*0x20`, and an extensible resource descriptor table at `0x1000 + index*8`. |
 | `0x400` | **Storage** | Emulator: LBA block disk (`mod_blk`). RTL: Mode-0 MicroSD SPI master + 512B sector buffer (`mayn_spi_sd`). |
 | `0x500` | **DMA Engine** | Autonomous `COPY` and `FILL` engine stealing idle Shared SRAM cycles. |
 | `0x600..0x607` | **Divider** | Iterative radix-2 signed/unsigned division & modulo (`UDIV`, `UMOD`, `SDIV`, `SMOD`). |

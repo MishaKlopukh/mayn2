@@ -101,8 +101,8 @@ module mayn_mp_soc #(
     localparam int N_XA_A  = (N_XALU > 0) ? N_XALU : 1;
     logic [CIDW-1:0] rr_ptr;
 
-    logic               sram_gnt_v, dma_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v;
-    logic [CIDW-1:0]    sram_gnt_id, dma_gnt_id, shuart_gnt_id, sd_gnt_id, fb_gnt_id, ps2_gnt_id;
+    logic               sram_gnt_v, dma_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v, sys_gnt_v;
+    logic [CIDW-1:0]    sram_gnt_id, dma_gnt_id, shuart_gnt_id, sd_gnt_id, fb_gnt_id, ps2_gnt_id, sys_gnt_id;
     logic [N_MB_A-1:0]  mb_gnt_v;
     logic [CIDW-1:0]    mb_gnt_id   [0:N_MB_A-1];
     logic [N_DIV_A-1:0] div_gnt_v;
@@ -111,9 +111,11 @@ module mayn_mp_soc #(
     logic [CIDW-1:0]    fpu_gnt_id  [0:N_FPU_A-1];
     logic [N_XA_A-1:0]  xalu_gnt_v;
     logic [CIDW-1:0]    xalu_gnt_id [0:N_XA_A-1];
-    logic [N_CORES-1:0] cctrl_gnt_v;
-    logic [CIDW-1:0]    cctrl_gnt_id [0:N_CORES-1];
     logic [XLEN-1:0]    cctrl_rdata  [0:N_CORES-1];
+    wire [15:0]         sys_offset = rem_offset[sys_gnt_id];
+    wire                sys_core_sel = (sys_offset >= 16'h0100) && (sys_offset < 16'h1000);
+    wire [7:0]          sys_core_num = sys_offset[12:5] - 8'd8;
+    wire [4:0]          sys_core_reg = sys_offset[4:0];
 
     logic [XLEN-1:0] rem_rdata_c [0:N_CORES-1];
     logic            rem_ready_c [0:N_CORES-1];
@@ -128,14 +130,15 @@ module mayn_mp_soc #(
         for (c = 0; c < N_CORES; c++) begin : gen_core
             logic [6:0][XLEN-1:0] dbg_unused;
 
-            // Per-core Control & IPI Tile (Tile 0x380 + c)
+            // Per-core Control & IPI state, exposed through Tile 0x380.
             logic        core_sw_rst;
             logic [15:0] cctrl_load_addr;
             wire         core_rst_n  = rst_n && !core_sw_rst;
-            wire         cctrl_wr    = cctrl_gnt_v[c] && rem_we[cctrl_gnt_id[c]];
-            wire [3:0]   cctrl_off   = rem_offset[cctrl_gnt_id[c]][3:0];
-            wire [XLEN-1:0] cctrl_wd = rem_wdata[cctrl_gnt_id[c]];
-            wire         cctrl_ld_we = cctrl_wr && (cctrl_off == 4'h7);
+            wire         cctrl_sel   = sys_gnt_v && sys_core_sel && (sys_core_num == c);
+            wire         cctrl_wr    = cctrl_sel && rem_we[sys_gnt_id];
+            wire [4:0]   cctrl_off   = sys_core_reg;
+            wire [XLEN-1:0] cctrl_wd = rem_wdata[sys_gnt_id];
+            wire         cctrl_ld_we = cctrl_wr && (cctrl_off == 5'h07);
 
             // Per-core Interrupt Controller (0x0038..0x003F)
             logic [XLEN-1:0] int_vec, int_enable, int_pend, int_period, int_cnt, int_saved_ip;
@@ -247,7 +250,7 @@ module mayn_mp_soc #(
                 .ready  (alu_ready)
             );
 
-            // Local Timer + Periodic INTC + Remote Core Control & IPI (Tile 0x380 + c)
+            // Local Timer + Periodic INTC + shared remote Core Control & IPI.
             logic [XLEN-1:0] tmr_cycles, tmr_wake;
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -265,15 +268,15 @@ module mayn_mp_soc #(
                     int_fault_addr  <= '0;
                     int_in_irq      <= 1'b0;
                 end else begin
-                    // Remote Core Control & IPI tile writes (Tile 0x380 + c)
+                    // Per-core block writes through shared System Control.
                     if (cctrl_wr) begin
                         case (cctrl_off)
-                            4'h0: core_sw_rst     <= cctrl_wd[0];
-                            4'h2: int_pend        <= int_pend | cctrl_wd; // Hardware IPI!
-                            4'h4: int_vec         <= cctrl_wd;
-                            4'h5: int_enable      <= cctrl_wd;
-                            4'h6: cctrl_load_addr <= cctrl_wd[15:0];
-                            4'h7: cctrl_load_addr <= cctrl_load_addr + 16'd1;
+                            5'h00: core_sw_rst     <= cctrl_wd[0];
+                            5'h02: int_pend        <= int_pend | cctrl_wd;
+                            5'h04: int_vec         <= cctrl_wd;
+                            5'h05: int_enable      <= cctrl_wd;
+                            5'h06: cctrl_load_addr <= cctrl_wd[15:0];
+                            5'h07: cctrl_load_addr <= cctrl_load_addr + 16'd1;
                             default: ;
                         endcase
                     end
@@ -325,23 +328,19 @@ module mayn_mp_soc #(
                 end
             end
 
-            // Remote Core Control tile read mux (Tile 0x380 + c)
+            // Per-core block read mux for shared System Control.
             always_comb begin
                 case (cctrl_off)
-                    4'h0: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_sw_rst};
-                    4'h1: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_halted[c]};
-                    4'h3: cctrl_rdata[c] = int_pend;
-                    4'h4: cctrl_rdata[c] = int_vec;
-                    4'h5: cctrl_rdata[c] = int_enable;
-                    4'h6: cctrl_rdata[c] = {{(XLEN-16){1'b0}}, cctrl_load_addr};
-                    4'h8: cctrl_rdata[c] = XLEN'(32'h4D534F43); // "MSOC" topology magic
-                    4'h9: cctrl_rdata[c] = XLEN'(32'((N_CORES & 32'hFF) | ((N_MBOX & 32'hFF) << 8) | (32'd1 << 16) | ((HAS_SD ? 32'd1 : 32'd0) << 24)));
-                    4'hA: cctrl_rdata[c] = XLEN'(32'((N_DIV & 32'hFF) | ((N_FPU & 32'hFF) << 8) | ((N_XALU & 32'hFF) << 16) | (((HAS_DMA ? 32'd1 : 32'd0) | (HAS_FB ? 32'd2 : 32'd0) | (HAS_PS2 ? 32'd4 : 32'd0)) << 24)));
-                    4'hB: cctrl_rdata[c] = XLEN'(SHRAM_WORDS);
-                    4'hC: cctrl_rdata[c] = XLEN'(LOCAL_WORDS);
-                    4'hD: cctrl_rdata[c] = XLEN'(256 | (192 << 16));
-                    4'hE: cctrl_rdata[c] = WIN_SIZE;
-                    4'hF: cctrl_rdata[c] = XLEN'(SMALL_CORE_MASK);
+                    5'h00: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_sw_rst};
+                    5'h01: cctrl_rdata[c] = {{(XLEN-1){1'b0}}, core_halted[c]};
+                    5'h03: cctrl_rdata[c] = int_pend;
+                    5'h04: cctrl_rdata[c] = int_vec;
+                    5'h05: cctrl_rdata[c] = int_enable;
+                    5'h06: cctrl_rdata[c] = {{(XLEN-16){1'b0}}, cctrl_load_addr};
+                    5'h08: cctrl_rdata[c] = XLEN'(c);
+                    5'h09: cctrl_rdata[c] = SMALL_CORE_MASK[c] ? XLEN'(2) : XLEN'(1);
+                    5'h0A: cctrl_rdata[c] = SMALL_CORE_MASK[c] ? XLEN'(32'h200) : XLEN'(32'h100);
+                    5'h0B: cctrl_rdata[c] = XLEN'(LOCAL_WORDS);
                     default: cctrl_rdata[c] = '0;
                 endcase
             end
@@ -485,11 +484,11 @@ module mayn_mp_soc #(
         sd_gnt_v     = 1'b0; sd_gnt_id     = '0;
         fb_gnt_v     = 1'b0; fb_gnt_id     = '0;
         ps2_gnt_v    = 1'b0; ps2_gnt_id    = '0;
+        sys_gnt_v    = 1'b0; sys_gnt_id    = '0;
         for (int m0 = 0; m0 < N_MB_A; m0++)  begin mb_gnt_v[m0]   = 1'b0; mb_gnt_id[m0]   = '0; end
         for (int d0 = 0; d0 < N_DIV_A; d0++) begin div_gnt_v[d0]  = 1'b0; div_gnt_id[d0]  = '0; end
         for (int f0 = 0; f0 < N_FPU_A; f0++) begin fpu_gnt_v[f0]  = 1'b0; fpu_gnt_id[f0]  = '0; end
         for (int a0 = 0; a0 < N_XA_A; a0++)  begin xalu_gnt_v[a0] = 1'b0; xalu_gnt_id[a0] = '0; end
-        for (int k0 = 0; k0 < N_CORES; k0++) begin cctrl_gnt_v[k0] = 1'b0; cctrl_gnt_id[k0] = '0; end
         for (int i = 0; i < N_CORES; i++) begin
             idx_i = int'(rr_ptr) + i;
             if (idx_i >= N_CORES) idx_i = idx_i - N_CORES;
@@ -501,6 +500,7 @@ module mayn_mp_soc #(
                 if (!dma_gnt_v    && rem_tile[idx] == 12'h500) begin dma_gnt_v    = 1'b1; dma_gnt_id    = idx; end
                 if (!fb_gnt_v     && rem_tile[idx] == 12'h800) begin fb_gnt_v     = 1'b1; fb_gnt_id     = idx; end
                 if (!ps2_gnt_v    && rem_tile[idx] == 12'h900) begin ps2_gnt_v    = 1'b1; ps2_gnt_id    = idx; end
+                if (!sys_gnt_v    && rem_tile[idx] == 12'h380) begin sys_gnt_v    = 1'b1; sys_gnt_id    = idx; end
                 for (int m1 = 0; m1 < N_MBOX; m1++) begin
                     if (!mb_gnt_v[m1] && rem_tile[idx] == 12'(12'h200 + m1)) begin
                         mb_gnt_v[m1]  = 1'b1;
@@ -523,12 +523,6 @@ module mayn_mp_soc #(
                     if (!xalu_gnt_v[a1] && rem_tile[idx] == 12'(12'hA00 + a1)) begin
                         xalu_gnt_v[a1]  = 1'b1;
                         xalu_gnt_id[a1] = idx;
-                    end
-                end
-                for (int k1 = 0; k1 < N_CORES; k1++) begin
-                    if (!cctrl_gnt_v[k1] && rem_tile[idx] == 12'(12'h380 + k1)) begin
-                        cctrl_gnt_v[k1]  = 1'b1;
-                        cctrl_gnt_id[k1] = idx;
                     end
                 end
             end
@@ -794,6 +788,83 @@ module mayn_mp_soc #(
     assign uart_tx_data  = c0_uart_tx_v ? c0_uart_tx_d : rem_wdata[shuart_gnt_id][7:0];
     assign uart_rx_req   = c0_uart_rx_req;
 
+    // Shared System Control (Tile 0x380). Resource descriptors are constants
+    // selected directly by address, so discovery has no selector races.
+    localparam int RESOURCE_COUNT = N_CORES + 2 + N_MBOX + (HAS_SD ? 1 : 0) +
+                                    (HAS_DMA ? 1 : 0) + N_DIV + N_FPU +
+                                    (HAS_FB ? 1 : 0) + (HAS_PS2 ? 1 : 0) + N_XALU;
+    logic [XLEN-1:0] sys_rdata;
+    always_comb begin
+        int ri, rf, cursor;
+        logic [15:0] rclass, rinst, rtile;
+        logic [31:0] rcaps, rpolicy;
+        logic [XLEN-1:0] rcapacity;
+        sys_rdata = '0;
+        ri = (int'(sys_offset) - 4096) >> 3;
+        rf = int'(sys_offset[2:0]);
+        cursor = 0;
+        rclass = '0; rinst = '0; rtile = '0; rcaps = '0; rpolicy = '0; rcapacity = '0;
+
+        if (ri >= cursor && ri < cursor + N_CORES) begin
+            rclass = 16'h0001; rinst = 16'(ri - cursor); rtile = 16'h0380;
+            rcaps = SMALL_CORE_MASK[ri-cursor] ? 32'h0000_0200 : 32'h0000_0100;
+            rpolicy = 32'h1; rcapacity = XLEN'(LOCAL_WORDS);
+        end
+        cursor += N_CORES;
+        if (ri == cursor) begin rclass = 16'h0002; rtile = 16'h0100; rpolicy = 32'h2; rcapacity = XLEN'(SHRAM_WORDS); end
+        cursor += 1;
+        if (ri >= cursor && ri < cursor + N_MBOX) begin rclass = 16'h0003; rinst = 16'(ri-cursor); rtile = 16'(512 + ri-cursor); rcaps = 32'h4; rpolicy = 32'h1; rcapacity = XLEN'(64); end
+        cursor += N_MBOX;
+        if (ri == cursor) begin rclass = 16'h0004; rtile = 16'h0300; rpolicy = 32'h4; end
+        cursor += 1;
+        if (HAS_SD) begin
+            if (ri == cursor) begin rclass = 16'h0005; rtile = 16'h0400; rcaps = 32'h1; rpolicy = 32'h1; rcapacity = XLEN'(512); end
+            cursor += 1;
+        end
+        if (HAS_DMA) begin
+            if (ri == cursor) begin rclass = 16'h0006; rtile = 16'h0500; rcaps = 32'h3; rpolicy = 32'h1; end
+            cursor += 1;
+        end
+        if (ri >= cursor && ri < cursor + N_DIV) begin rclass = 16'h0007; rinst = 16'(ri-cursor); rtile = 16'(1536 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h1; end
+        cursor += N_DIV;
+        if (ri >= cursor && ri < cursor + N_FPU) begin rclass = 16'h0008; rinst = 16'(ri-cursor); rtile = 16'(1792 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h1; end
+        cursor += N_FPU;
+        if (HAS_FB) begin
+            if (ri == cursor) begin rclass = 16'h0009; rtile = 16'h0800; rpolicy = 32'h4; rcapacity = XLEN'(256 | (192 << 16)); end
+            cursor += 1;
+        end
+        if (HAS_PS2) begin
+            if (ri == cursor) begin rclass = 16'h000A; rtile = 16'h0900; rcaps = 32'h4; rpolicy = 32'h4; end
+            cursor += 1;
+        end
+        if (ri >= cursor && ri < cursor + N_XALU) begin rclass = 16'h000B; rinst = 16'(ri-cursor); rtile = 16'(2560 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h1; end
+
+        if (sys_offset < 16'h0100) begin
+            case (sys_offset)
+                16'h0000: sys_rdata = XLEN'(32'h4D535953); // "MSYS"
+                16'h0001: sys_rdata = XLEN'(1);
+                16'h0002: sys_rdata = XLEN'(N_CORES);
+                16'h0003: sys_rdata = XLEN'(RESOURCE_COUNT);
+                16'h0004: sys_rdata = XLEN'(8);
+                16'h0005: sys_rdata = WIN_SIZE;
+                16'h0006: sys_rdata = XLEN'(SHRAM_WORDS);
+                default: sys_rdata = '0;
+            endcase
+        end else if (sys_core_sel && int'(sys_core_num) < N_CORES) begin
+            sys_rdata = cctrl_rdata[int'(sys_core_num)];
+        end else if (sys_offset >= 16'h1000 && ri < RESOURCE_COUNT) begin
+            case (rf)
+                0: sys_rdata = XLEN'(rclass);
+                1: sys_rdata = XLEN'(rinst);
+                2: sys_rdata = XLEN'(rtile);
+                3: sys_rdata = XLEN'(rcaps);
+                4: sys_rdata = rcapacity;
+                5: sys_rdata = XLEN'(rpolicy);
+                default: sys_rdata = '0;
+            endcase
+        end
+    end
+
     // Per-core crossbar response mux
     always_comb begin
         for (int c2 = 0; c2 < N_CORES; c2++) begin
@@ -817,6 +888,9 @@ module mayn_mp_soc #(
             end else if (shuart_gnt_v && (int'(shuart_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = '0;
                 rem_ready_c[c2] = 1'b1;
+            end else if (sys_gnt_v && (int'(sys_gnt_id) == c2)) begin
+                rem_rdata_c[c2] = sys_rdata;
+                rem_ready_c[c2] = 1'b1;
             end else begin
                 for (int m2 = 0; m2 < N_MBOX; m2++) begin
                     if (mb_gnt_v[m2] && (int'(mb_gnt_id[m2]) == c2)) begin
@@ -839,12 +913,6 @@ module mayn_mp_soc #(
                 for (int a2 = 0; a2 < N_XALU; a2++) begin
                     if (xalu_gnt_v[a2] && (int'(xalu_gnt_id[a2]) == c2)) begin
                         rem_rdata_c[c2] = xalu_rdata[a2];
-                        rem_ready_c[c2] = 1'b1;
-                    end
-                end
-                for (int k2 = 0; k2 < N_CORES; k2++) begin
-                    if (cctrl_gnt_v[k2] && (int'(cctrl_gnt_id[k2]) == c2)) begin
-                        rem_rdata_c[c2] = cctrl_rdata[k2];
                         rem_ready_c[c2] = 1'b1;
                     end
                 end

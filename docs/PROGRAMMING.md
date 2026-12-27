@@ -141,7 +141,7 @@ Built directly on MAYN-Forth:
 MAYN-C-OS v0.3 is a modular, multi-core preemptive operating system written entirely in C (compiled by `mayn_cc`) that runs identically on the 64-bit & 32-bit C emulators and 4-core Verilator RTL:
 - `os/c/kernel/kmem.h` — First-fit coalescing `kmalloc`/`kfree` heap allocator.
 - `os/c/kernel/fs.h` — RAMFS (`TXT` and native `BIN` executables) + persistent Block Disk (`Tile 0x400`) save/load.
-- `os/c/kernel/proc.h` — Hardware-timer preemptive round-robin scheduler (4 processes, private 128-word stacks, full 9-register context save/restore including `ALU_A`/`ALU_B`, atomic `INT_RETI`), plus dynamic Core Control & IPI (`Tile 0x380+k`) and SMP Mailbox dispatch.
+- `os/c/kernel/proc.h` — Hardware-timer preemptive round-robin scheduler (4 processes, private 128-word stacks, full 9-register context save/restore including `ALU_A`/`ALU_B`, atomic `INT_RETI`), plus shared System Control, dynamic core boot/IPI, and SMP Mailbox dispatch.
 - `os/c/os_cc.h` — On-chip self-hosting native C compiler supporting both **AOT compilation to persistent executables** (`cc <src.c> <out>` → `exec <out>`) and **in-place JIT execution** (`cc <src.c>`).
 - `os/c/drivers/dma.h` & `os/c/apps/apps.h` — Hardware DMA driver and built-in apps (`gui`, `mandel`, `bench`, `cores`, `coreboot`, `preempt`).
 
@@ -156,7 +156,7 @@ MAYN-C-OS v0.3 is a modular, multi-core preemptive operating system written enti
 | `cc <src.c>` | Compiles and immediately executes C source in-place (JIT convenience mode). |
 | **`preempt`** | Spawns two concurrent C processes (`alpha`, `beta`) on private stacks and runs the hardware-timer preemptive scheduler (`INT_PERIOD` + `INT_RETI`), reporting interleaves, context switches, and IRQs. |
 | `ps` | Displays the process table (`PID`, `NAME`, `STATE`, `TICKS`). |
-| `cores` / `coreboot <k>` | Inspects all cores via `Tile 0x380+k` and dynamically uploads/boots a native program + fires a hardware IPI to Core `k`. |
+| `cores` / `coreboot <k>` | Inspects the per-core blocks in System Control (`Tile 0x380`) and dynamically uploads/boots a native program + fires a hardware IPI to Core `k`. |
 | `smp <op> <a> <b>` | Dispatches an SMP job (`add`/`sub`/`mul`/`xor`) to worker cores over Mailbox 1. |
 | `dma` / `div` / `fpu` / `bench` | Tests and benchmarks hardware DMA, Divider, and IEEE-754 FPU tiles. |
 | `gui` / `mandel` | Renders the live graphical dashboard or fixed-point Mandelbrot set via Display Blitter (`Tile 0x800`). |
@@ -171,13 +171,25 @@ make run-cos
 
 ## 6. Programming Multi-Core Boot & Hardware IPIs
 
-Any core can dynamically load, boot, and interrupt any other core `k` by mapping `Tile (0x380 + k)` (see `examples/08_core_boot_ipi.masm`):
+Any core can dynamically load, boot, and interrupt any other core `k` by mapping shared System Control Tile `0x380` (see `examples/08_core_boot_ipi.masm`):
 
-1. Map `0x380 + k` into a Muxer window (e.g. Window 2 at `0x30000`).
-2. Hold core `k` in reset: `1 ~> 0x30000` (`CORE_RST`).
-3. Write entry vector to word `0`: `0 ~> 0x30006` (`CORE_LOAD_ADDR`), `entry ~> 0x30007` (`CORE_LOAD_DATA`).
-4. Stream code words into core `k`'s LRAM: `entry ~> 0x30006`, then write each instruction word to `0x30007` (address auto-increments).
-5. Optionally pre-configure core `k`'s interrupt vector (`vec ~> 0x30004`) and enable mask (`2 ~> 0x30005`).
-6. Boot core `k`: `0 ~> 0x30000` (`CORE_RST`).
-7. Fire a hardware IPI at any time: `2 ~> 0x30002` (`CORE_IPI`).
-8. Poll `0x30001` (`CORE_HALTED`) to detect completion.
+1. Map `0x380` into a Muxer window and address core `k` at offset `0x0100 + k*0x20`.
+2. Let `C = window_base + 0x0100 + k*0x20`; hold core `k` in reset with `1 ~> C+0`.
+3. Write the entry vector to LRAM word `0` through `C+6` (loader address) and `C+7` (loader data).
+4. Stream code words through `C+7`; the loader address auto-increments.
+5. Optionally configure the IRQ vector at `C+4` and enable mask at `C+5`.
+6. Boot with `0 ~> C+0`, send an IPI through `C+2`, and poll halted state at `C+1`.
+
+## 7. Declaring and Allocating Hardware Resources
+
+System Control publishes typed resource descriptors independently of physical tile IDs. MAYN-C-OS discovers these at boot, leases exclusive devices atomically, assigns the requested Muxer windows, saves/restores per-process window state during scheduling, and releases leases on exit.
+
+The on-chip C compiler accepts a compile-time declaration (it emits no runtime call):
+
+```c
+mayn_require(MAYN_RES_XALU, 1, 2, 2, 255, 0, MAYN_CAP_STATEFUL);
+```
+
+The fields are class, minimum, preferred, maximum, first window (`255` means automatic), flags, and required capability bits. The resulting `MXE1` header precedes the payload; execution fails cleanly if the minimum cannot be satisfied.
+
+MAYNIX supports the same seven-word requirement record in backward-compatible `MXR2` executables. Its linker adds records with `--require class,min,preferred,max,window,flags,caps`. The kernel validates the manifest, atomically leases matching descriptors across cores, temporarily maps them into user windows, and restores the previous mappings and ownership after execution. Legacy `MEXE` and `MEX2` binaries remain valid.

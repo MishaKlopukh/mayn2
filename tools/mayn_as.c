@@ -1433,8 +1433,16 @@ int main(int argc, char **argv) {
             out_path = argv[++i];
         } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
             sym_path = argv[++i];
+        } else if (strncmp(argv[i], "-D", 2) == 0 && argv[i][2]) {
+            char def[128];
+            char *eq;
+            snprintf(def, sizeof(def), "%s", argv[i] + 2);
+            eq = strchr(def, '=');
+            if (!eq) fail_msg("<command-line>", 0, "-D expects name=value", def);
+            *eq = 0;
+            sym_set(def, strtoll(eq + 1, NULL, 0), 0, "<command-line>", 0);
         } else if (argv[i][0] == '-') {
-            fprintf(stderr, "Usage: %s [-32] [-O|-O0] [-v] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
+            fprintf(stderr, "Usage: %s [-32] [-O|-O0] [-Dname=value] [-v] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
             return 1;
         } else {
             in_path = argv[i];
@@ -1442,7 +1450,7 @@ int main(int argc, char **argv) {
     }
 
     if (!in_path) {
-        fprintf(stderr, "Usage: %s [-32] [-O|-O0] [-v] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
+        fprintf(stderr, "Usage: %s [-32] [-O|-O0] [-Dname=value] [-v] [-o out.bin] [-s out.sym] <input.masm>\n", argv[0]);
         return 1;
     }
 

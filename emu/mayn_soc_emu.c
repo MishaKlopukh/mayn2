@@ -92,6 +92,44 @@ static void save_core_image(soc_t *soc, uint32_t core_id, mayn_word_t words) {
     fclose(f);
 }
 
+static uint32_t resource_count(const soc_t *soc) {
+    return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
+           1 + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus;
+}
+
+static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
+                          uint32_t *instance, uint32_t *tile, uint32_t *caps,
+                          mayn_word_t *capacity, uint32_t *policy) {
+    uint32_t cur = 0;
+    *class_id = *instance = *tile = *caps = *policy = 0;
+    *capacity = 0;
+#define RANGE_DESC(n, cls, base, cp, pol, capval) do { \
+    uint32_t nr_ = (n); \
+    if (index >= cur && index < cur + nr_) { \
+        *class_id = (cls); *instance = index - cur; *tile = (base) + index - cur; \
+        *caps = (cp); *policy = (pol); *capacity = (mayn_word_t)(capval); return; \
+    } \
+    cur += nr_; \
+} while (0)
+    if (index < soc->n_cores) {
+        *class_id = 1; *instance = index; *tile = TILE_CORE_CTRL_BASE;
+        *caps = (soc->small_core_mask & (1ull << index)) ? 0x200u : 0x100u;
+        *capacity = soc->tiles[index].local_cells; *policy = 1; return;
+    }
+    cur += soc->n_cores;
+    RANGE_DESC(1, 2, TILE_SHARED_SRAM, 0, 2, soc->shared_sram.cells);
+    RANGE_DESC(soc->n_mailboxes, 3, TILE_MAILBOX_BASE, 4, 1, 64);
+    RANGE_DESC(soc->n_uarts, 4, TILE_SHARED_UART, 0, 4, 0);
+    RANGE_DESC(soc->n_blks, 5, TILE_BLK_DEV, 1, 1, 256);
+    RANGE_DESC(1, 6, TILE_DMA, 3, 1, 0);
+    RANGE_DESC(soc->n_divs, 7, TILE_DIV_BASE, 1, 1, 0);
+    RANGE_DESC(soc->n_fpus, 8, TILE_FPU_BASE, 1, 1, 0);
+    RANGE_DESC(1, 9, TILE_FB, 0, 4, ((uint32_t)soc->fb.width | ((uint32_t)soc->fb.height << 16)));
+    RANGE_DESC(1, 10, TILE_INPUT, 4, 4, 0);
+    RANGE_DESC(soc->n_xalus, 11, TILE_XALU_BASE, 1, 1, 0);
+#undef RANGE_DESC
+}
+
 static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t offset, mayn_word_t *val) {
     if (tile == TILE_SHARED_SRAM) {
         return mod_sram_read(&soc->shared_sram, offset, val);
@@ -102,38 +140,53 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     if (tile >= TILE_SHARED_UART && tile < TILE_SHARED_UART + soc->n_uarts) {
         return mod_uart_read(offset, val);
     }
-    if (tile >= TILE_CORE_CTRL_BASE && tile < TILE_CORE_CTRL_BASE + soc->n_cores) {
-        core_tile_t *t = &soc->tiles[tile - TILE_CORE_CTRL_BASE];
-        switch (offset & 15) {
+    if (tile == TILE_CORE_CTRL_BASE) {
+        if (offset < 0x100) {
+            switch (offset) {
+                case 0: *val = 0x4D535953u; return BUS_OK; /* "MSYS" */
+                case 1: *val = 1; return BUS_OK;
+                case 2: *val = soc->n_cores; return BUS_OK;
+                case 3: *val = resource_count(soc); return BUS_OK;
+                case 4: *val = MUXER_WINDOWS; return BUS_OK;
+                case 5: *val = soc->win_size; return BUS_OK;
+                case 6: *val = soc->shared_sram.cells; return BUS_OK;
+                default: *val = 0; return BUS_OK;
+            }
+        }
+        if (offset >= 0x100 && offset < 0x1000) {
+            uint32_t cid = (uint32_t)((offset - 0x100) >> 5);
+            uint32_t reg = (uint32_t)(offset & 31);
+            if (cid >= soc->n_cores) { *val = 0; return BUS_OK; }
+            core_tile_t *t = &soc->tiles[cid];
+            switch (reg) {
             case 0: *val = (mayn_word_t)(t->sw_rst ? 1 : 0); return BUS_OK;
             case 1: *val = (mayn_word_t)(t->core.halted ? 1 : 0); return BUS_OK;
             case 3: *val = t->intc.pend; return BUS_OK;
             case 4: *val = t->intc.vec; return BUS_OK;
             case 5: *val = t->intc.enable; return BUS_OK;
             case 6: *val = t->load_addr; return BUS_OK;
-            case 8: *val = 0x4D534F43u; return BUS_OK; /* "MSOC" topology magic */
-            case 9:
-                *val = (mayn_word_t)((soc->n_cores & 0xFFu) |
-                       ((soc->n_mailboxes & 0xFFu) << 8) |
-                       ((soc->n_uarts & 0xFFu) << 16) |
-                       ((soc->n_blks & 0xFFu) << 24));
-                return BUS_OK;
-            case 10:
-                *val = (mayn_word_t)((soc->n_divs & 0xFFu) |
-                       ((soc->n_fpus & 0xFFu) << 8) |
-                       ((soc->n_xalus & 0xFFu) << 16) |
-                       (7u << 24)); /* bit0=DMA, bit1=FB, bit2=PS2 */
-                return BUS_OK;
-            case 11: *val = soc->shared_sram.cells; return BUS_OK;
-            case 12: *val = t->local_cells; return BUS_OK;
-            case 13:
-                *val = (mayn_word_t)(((uint32_t)soc->fb.width & 0xFFFFu) |
-                       (((uint32_t)soc->fb.height & 0xFFFFu) << 16));
-                return BUS_OK;
-            case 14: *val = soc->win_size; return BUS_OK;
-            case 15: *val = (mayn_word_t)soc->small_core_mask; return BUS_OK;
+            case 8: *val = cid; return BUS_OK;
+            case 9: *val = (soc->small_core_mask & (1ull << cid)) ? 2 : 1; return BUS_OK;
+            case 10: *val = (soc->small_core_mask & (1ull << cid)) ? 0x200 : 0x100; return BUS_OK;
+            case 11: *val = t->local_cells; return BUS_OK;
             default: *val = 0; return BUS_OK;
+            }
         }
+        if (offset >= 0x1000) {
+            uint32_t ri = (uint32_t)((offset - 0x1000) >> 3), field = (uint32_t)(offset & 7);
+            uint32_t cls, inst, ptile, caps, policy;
+            mayn_word_t capacity;
+            if (ri >= resource_count(soc)) { *val = 0; return BUS_OK; }
+            resource_desc(soc, ri, &cls, &inst, &ptile, &caps, &capacity, &policy);
+            switch (field) {
+                case 0: *val = cls; break; case 1: *val = inst; break;
+                case 2: *val = ptile; break; case 3: *val = caps; break;
+                case 4: *val = capacity; break; case 5: *val = policy; break;
+                default: *val = 0; break;
+            }
+            return BUS_OK;
+        }
+        *val = 0; return BUS_OK;
     }
     if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
         return mod_blk_read(&soc->blks[tile - TILE_BLK_DEV], offset, val);
@@ -177,10 +230,12 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     if (tile >= TILE_SHARED_UART && tile < TILE_SHARED_UART + soc->n_uarts) {
         return mod_uart_write(offset, val);
     }
-    if (tile >= TILE_CORE_CTRL_BASE && tile < TILE_CORE_CTRL_BASE + soc->n_cores) {
-        uint32_t cid = (uint32_t)(tile - TILE_CORE_CTRL_BASE);
+    if (tile == TILE_CORE_CTRL_BASE && offset >= 0x100 && offset < 0x1000) {
+        uint32_t cid = (uint32_t)((offset - 0x100) >> 5);
+        uint32_t reg = (uint32_t)(offset & 31);
+        if (cid >= soc->n_cores) return BUS_ERR;
         core_tile_t *t = &soc->tiles[cid];
-        switch (offset & 7) {
+        switch (reg) {
             case 0: {
                 int new_rst = (val & 1) ? 1 : 0;
                 if (new_rst) {

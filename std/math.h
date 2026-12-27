@@ -3,9 +3,9 @@
 
 #include "mayn.h"
 
-/* Window 5 (0x60000) is used as the transient compute-accelerator window */
+/* Window 5 is used as the transient compute-accelerator window. */
 #define MATH_WIN      5
-#define MATH_BASE     0x60000
+#define MATH_BASE     (6 * WIN_SIZE)
 
 static int hw_sdiv(int a, int b) {
     mux_map(MATH_WIN, TILE_DIV, 0);

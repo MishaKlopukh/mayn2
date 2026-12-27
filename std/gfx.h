@@ -3,11 +3,11 @@
 
 #include "mayn.h"
 
-/* Window 6 (0x70000) -> Display FB (Tile 0x800), Window 7 (0x80000) -> Input (Tile 0x900) */
+/* Window 6 -> Display FB (Tile 0x800), Window 7 -> Input (Tile 0x900). */
 #define GFX_FB_WIN    6
-#define GFX_FB_BASE   0x70000
+#define GFX_FB_BASE   (7 * WIN_SIZE)
 #define GFX_IN_WIN    7
-#define GFX_IN_BASE   0x80000
+#define GFX_IN_BASE   (8 * WIN_SIZE)
 
 static int rgb(int r, int g, int b) {
     return ((r & 255) << 16) | ((g & 255) << 8) | (b & 255);

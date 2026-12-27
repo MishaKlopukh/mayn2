@@ -2,14 +2,14 @@
 // Runs on Cores 1..N-1 in parallel alongside Core 0 (MAYN-OS).
 //
 // Protocol:
-//   - Window 0 (0x10000): Shared SRAM (job descriptors, 8 cells per slot @ SHRAM + 0x100 + slot*8)
+//   - Window 0: Shared SRAM (job descriptors, 8 cells per slot @ SHRAM + 0x100 + slot*8)
 //       +0: op  (0=HALT, 1=ADD, 2=SUB, 3=MUL, 4=XOR)
 //       +1: argA
 //       +2: argB
 //       +3: result     (written by worker)
 //       +4: worker_id  (written by worker)
-//   - Window 1 (0x20000): Mailbox 0 (JOB_MBOX RX @ 0x20001) — blocks until Core 0 posts a slot index
-//   - Window 2 (0x30000): Mailbox 1 (RES_MBOX TX @ 0x30000) — worker posts completed slot index
+//   - Window 1: Mailbox 0 RX — blocks until Core 0 posts a slot index
+//   - Window 2: Mailbox 1 TX — worker posts completed slot index
 
 .org 0
 .word main
@@ -17,19 +17,29 @@
 .include "../std/soc.masm"
 
 .const CORE_ID   0x000C
-.const SHRAM     0x10000
-.const JOB_BASE  0x10100
-.const JOB_RX    0x20001
-.const RES_TX    0x30000
 .const TILE_MB1  0x201
 
 .org 0x40
 VAR_SLOT: .word 0
 VAR_PTR:  .word 0
 VAR_OP:   .word 0
+VAR_SHRAM: .word 0
+VAR_JOB_BASE: .word 0
+VAR_JOB_RX: .word 0
+VAR_RES_TX: .word 0
 
 main:
-    // Map Mailbox 1 (tile 0x201) onto Window 2 (0x30000)
+    // WIN_SIZE is supplied by the architecture-specific build.
+    WIN_SIZE ~> VAR_SHRAM
+    ADD WIN_SIZE, 0x100, RA
+    #RA ~> VAR_JOB_BASE
+    MUL WIN_SIZE, 2, RA
+    ADD #RA, 1, RA
+    #RA ~> VAR_JOB_RX
+    MUL WIN_SIZE, 3, RA
+    #RA ~> VAR_RES_TX
+
+    // Map Mailbox 1 (tile 0x201) onto Window 2.
     2        ~> MUX_IDX
     TILE_MB1 ~> MUX_TILE
     0        ~> MUX_OFFSET
@@ -37,11 +47,12 @@ main:
 
 worker_loop:
     // Block on Mailbox 0 RX until Core 0 dispatches a job slot
-    #JOB_RX ~> VAR_SLOT
+    #VAR_JOB_RX ~> RA
+    #RA+0 ~> VAR_SLOT
 
     // Compute descriptor address: JOB_BASE + slot * 8
     MUL #VAR_SLOT, 8, RA
-    ADD #RA, JOB_BASE, VAR_PTR
+    ADD #RA, #VAR_JOB_BASE, VAR_PTR
 
     // Load op from descriptor
     #VAR_PTR ~> SP
@@ -87,5 +98,6 @@ worker_loop:
     #CORE_ID ~> SP+4
 
     // Notify Core 0 via Mailbox 1 TX
-    #VAR_SLOT ~> RES_TX
+    #VAR_RES_TX ~> RA
+    #VAR_SLOT ~> RA+0
     JMP worker_loop

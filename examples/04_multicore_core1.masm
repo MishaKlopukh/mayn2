@@ -14,8 +14,8 @@
 
 .include "../std/soc.masm"
 
-.const SHRAM   0x10000
-.const MBOX_RX 0x20001
+.const SHRAM   WIN_SIZE
+.const MBOX_RX WIN_SIZE * 2 + 1
 
 .org 0x40
 main:

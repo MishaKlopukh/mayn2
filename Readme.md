@@ -7,10 +7,12 @@ The repository contains the entire stack from silicon to operating system — wr
 - **Heterogeneous Multi-Core SystemVerilog RTL (`rtl/`):** Mix the standard 2-stage `mayn_core` and compact sequential `mayn_core_small` freely in one 32-bit or 64-bit SoC, with a parallel per-tile crossbar, DMA, INTC, iterative divider, 2-stage IEEE-754 FPU with optional async clock-domain bridge, display, input, storage, external-memory, and boot support.
 - **TOML-Driven SoC Configurator (`tools/mayn_cfg.c`, `soc/`):** Models FPGA fabric budgets (LUT, FF, DSP, BRAM, Fmax) calibrated to measured Yosys synthesis on Lattice ECP5 and Xilinx Artix-7, auto-generates `rtl/mayn_soc_cfg.svh` and tile maps, and supports arbitrary module counts and custom future tiles.
 - **Modular C Emulators (`emu/`):** Single-core (`mayn_emu`, `mayn32_emu`) and multi-core SoC (`mayn_soc_emu`, `mayn32_soc_emu`) emulators with live SDL2 GUI display (`-G`), PPM screenshot export, persistent block disk (`-B`), and instant-boot image saving (`-I`).
+- **Shared System Control & Resource ABI:** One low-cost Tile `0x380` exposes global topology, per-core reset/IPI/loader blocks, and extensible typed resource descriptors. Kernels can lease multiple ALUs or other devices by class/capability and attach them to process Muxer windows.
 - **Optimizing Toolchain (`tools/`):** Macro & optimizing assembler (`mayn_as`, `-O0/-O1/-O2`), optimizing extended-C compiler (`mayn_cc`, `-O0/-O2`), and binary-to-hex BRAM converter (`bin2hex`).
 - **Two Multi-Core Operating Systems (`forth/`, `os/`):**
   - **MAYN-OS (`os/forth/maynos.fth`):** Built on a unified 32b/64b self-bootstrapping **Forth-2012** system with an inline assembler, native code compiler, preemptive multitasking, SMP worker dispatch, persistent block disk, and GUI desktop.
   - **MAYN-C-OS (`os/c/mayncos.c` + `os/c/os_cc.h`):** Written in C with an interactive shell, coalescing heap allocator, RAMFS + persistent disk, cooperative tasks, 4-core SMP, DMA/DIV/FPU/GUI commands, and an **on-chip self-hosting native C JIT compiler** (`cc <file.c>`).
+- **MAYNIX (`maynix/`, separate Git submodule):** Active Unix-like OS development with descriptor-driven hardware discovery, atomic resource leasing, and backward-compatible resource-aware `MXR2` executables.
 
 ---
 

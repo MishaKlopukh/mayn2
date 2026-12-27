@@ -5,7 +5,7 @@
  *   std/mayn.h, string.h, math.h, gfx.h   — Standard C Hardware & Runtime Libraries
  *   os/c/kernel/kmem.h                    — Coalescing First-Fit Kernel Heap
  *   os/c/kernel/fs.h                      — RAMFS + Persistent Block Disk (Tile 0x400)
- *   os/c/kernel/proc.h                    — Multi-Core Control & IPI (Tile 0x380+k), SMP, Tasks
+ *   os/c/kernel/proc.h                    — Shared System Control, Multi-Core IPI, SMP, Tasks
  *   os/c/drivers/dma.h                    — Hardware DMA Engine Driver (Tile 0x500)
  *   os/c/os_cc.h                          — On-Chip Self-Hosting Native C JIT Compiler
  *   os/c/apps/apps.h                      — Built-in User Programs (sysmon, bench, coreboot, mandel)
@@ -18,6 +18,7 @@
 
 #include "kernel/kmem.h"
 #include "kernel/fs.h"
+#include "kernel/resource.h"
 #include "kernel/proc.h"
 #include "drivers/dma.h"
 #include "os_cc.h"
@@ -97,7 +98,7 @@ static void exec_cmd(char *line) {
             /* AOT compile to persistent executable in RAMFS */
             int bidx = fs_alloc_bin(out_name);
             if (bidx < 0) { prints("cc: FS full\n"); return; }
-            int nw = oc_compile_to(fs_files[idx].data, fs_files[bidx].bin, FS_DATA_MAX);
+            int nw = oc_compile_exe_to(fs_files[idx].data, fs_files[bidx].bin, FS_DATA_MAX);
             if (nw < 0) { fs_files[bidx].used = 0; return; }
             fs_files[bidx].size = nw;
             prints("Saved executable: "); prints(out_name); putc('\n');
@@ -112,7 +113,27 @@ static void exec_cmd(char *line) {
             prints("exec: binary not found\n");
             return;
         }
-        int res = call_addr((int)fs_files[idx].bin);
+        int *img = fs_files[idx].bin;
+        int *entry = img;
+        int nreq = 0;
+        resource_req_t req[MEXE_MAX_REQ];
+        if (img[0] == MEXE_MAGIC && img[1] == MEXE_VERSION) {
+            int i;
+            nreq = img[4];
+            if (nreq < 0 || nreq > MEXE_MAX_REQ || img[2] > fs_files[idx].size) {
+                prints("exec: invalid image\n"); return;
+            }
+            for (i = 0; i < nreq; i++) {
+                int *p = &img[6 + i * MEXE_REQ_WORDS];
+                req[i].class_id = p[0]; req[i].minimum = p[1]; req[i].preferred = p[2];
+                req[i].maximum = p[3]; req[i].first_window = p[4] == 255 ? RES_ANY_WINDOW : p[4];
+                req[i].flags = p[5]; req[i].capabilities = p[6];
+            }
+            entry = img + img[3];
+        }
+        if (resource_bind(0, req, nreq) < 0) { prints("exec: resources unavailable\n"); return; }
+        int res = call_addr((int)entry);
+        resource_release(0);
         prints("=> "); print_int(res); putc('\n');
         return;
     }

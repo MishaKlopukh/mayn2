@@ -1,8 +1,8 @@
 // Example 05: Runtime Resource Provisioning via Programmable Muxer
 // Demonstrates:
 //   - Programming unused muxer windows at runtime (MUX_IDX, MUX_TILE, MUX_OFFSET, MUX_CTRL)
-//   - Provisioning Mailbox 1 (tile 0x201) onto Window 2 (0x30000)
-//   - Provisioning Shared UART (tile 0x300) onto Window 3 (0x40000)
+//   - Provisioning Mailbox 1 (tile 0x201) onto Window 2
+//   - Provisioning Shared UART (tile 0x300) onto Window 3
 //   - Using both newly mapped devices, then releasing Window 2
 //
 // Expected final registers:
@@ -14,9 +14,8 @@
 
 .include "../std/soc.masm"
 
-.const WIN_SIZE    0x10000
-.const WIN2_BASE   WIN_SIZE * 3     // Window 2 starts at 0x30000 (0x00000 = local, 0x10000 = win0, 0x20000 = win1)
-.const WIN3_BASE   WIN_SIZE * 4     // Window 3 starts at 0x40000
+.const WIN2_BASE   WIN_SIZE * 3
+.const WIN3_BASE   WIN_SIZE * 4
 
 .const TILE_MBOX1  0x201            // Mailbox 1
 .const TILE_UART   0x300            // Shared UART

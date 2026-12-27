@@ -20,7 +20,7 @@ Fast local-tile execution with Core Regs (`0x0000..0x0007`), Muxer (`0x0008..0x0
 
 ## 2. Multi-Core SoC Emulators (`mayn_soc_emu` / `mayn32_soc_emu`)
 
-Simulates up to 64 MAYN cores connected via per-core Muxers to all standard SoC tiles (`0x100` Shared SRAM + atomic `LOCK`, `0x200+` Mailboxes, `0x300` Shared UART, `0x380+k` Core Control & IPI, `0x400` Block Disk, `0x500` DMA, `0x600` Divider, `0x700` IEEE-754 FPU, `0x800` Display FB + 2D Blitter, `0x900` HID Input):
+Simulates up to 64 MAYN cores connected via per-core Muxers to all standard SoC tiles (`0x100` Shared SRAM + atomic `LOCK`, `0x200+` Mailboxes, `0x300` Shared UART, `0x380` shared System Control/resource discovery, `0x400` Block Disk, `0x500` DMA, `0x600` Divider, `0x700` IEEE-754 FPU, `0x800` Display FB + 2D Blitter, `0x900` HID Input):
 
 The emulator is ISA-functional: `mayn_core` and `mayn_core_small` execute identically there. Their timing and area differences are verified in the Verilator and synthesis flows; the generated manifest records `SMALL_CORE_MASK` for tooling.
 
