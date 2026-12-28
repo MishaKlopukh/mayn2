@@ -66,7 +66,8 @@ typedef struct {
     uint32_t      n_uarts;
     mod_blk_t     blks[MAX_COMP_TILES];
     uint32_t      n_blks;
-    mod_dma_t     dma;
+    mod_dma_t     dmas[MAX_COMP_TILES];
+    uint32_t      n_dmas;
     mod_div_t     divs[MAX_COMP_TILES];
     uint32_t      n_divs;
     mod_fpu_t     fpus[MAX_COMP_TILES];
@@ -179,8 +180,8 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
         return mod_blk_read(&soc->blks[tile - TILE_BLK_DEV], offset, val);
     }
-    if (tile == TILE_DMA) {
-        return mod_dma_read(&soc->dma, offset, val);
+    if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
+        return mod_dma_read(&soc->dmas[tile - TILE_DMA], offset, val);
     }
     if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
         return mod_div_read(&soc->divs[tile - TILE_DIV_BASE], offset, val);
@@ -270,8 +271,8 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
         return mod_blk_write(&soc->blks[tile - TILE_BLK_DEV], offset, val);
     }
-    if (tile == TILE_DMA) {
-        return mod_dma_write(&soc->dma, offset, val);
+    if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
+        return mod_dma_write(&soc->dmas[tile - TILE_DMA], offset, val);
     }
     if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
         return mod_div_write(&soc->divs[tile - TILE_DIV_BASE], offset, val);
@@ -515,7 +516,8 @@ int main(int argc, char **argv) {
     if (n_blks == 0) n_blks = 1;
     soc->n_blks = n_blks;
     for (uint32_t i = 0; i < n_blks; i++) mod_blk_init(&soc->blks[i], blk_paths[i]);
-    mod_dma_init(&soc->dma);
+    soc->n_dmas = 1;
+    for (uint32_t i = 0; i < soc->n_dmas; i++) mod_dma_init(&soc->dmas[i]);
     if (n_divs > MAX_COMP_TILES) n_divs = MAX_COMP_TILES;
     if (n_fpus > MAX_COMP_TILES) n_fpus = MAX_COMP_TILES;
     if (n_xalus > MAX_COMP_TILES) n_xalus = MAX_COMP_TILES;
@@ -575,7 +577,11 @@ int main(int argc, char **argv) {
     for (;;) {
         int active = 0;
         if (gui && (ticks & 4095) == 0) mod_fb_poll(&soc->fb);
-        mod_dma_tick(&soc->dma, &soc->shared_sram);
+        for (uint32_t d = 0; d < soc->n_dmas; d++) {
+            mod_dma_tick(&soc->dmas[d], soc,
+                         (dma_tile_read_fn)route_tile_read,
+                         (dma_tile_write_fn)route_tile_write);
+        }
         for (uint32_t i = 0; i < n_cores; i++) {
             core_tile_t *t = &soc->tiles[i];
             if (t->sw_rst) continue;

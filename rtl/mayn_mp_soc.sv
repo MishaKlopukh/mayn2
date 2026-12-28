@@ -13,6 +13,7 @@ module mayn_mp_soc #(
     parameter int LOCAL_WORDS    = 65536,
     parameter int SHRAM_WORDS    = 65535,
     parameter bit HAS_DMA        = 1'b1,
+    parameter int N_DMA          = HAS_DMA ? 1 : 0,
     parameter int N_DIV          = 1,
     parameter int N_FPU          = 1,
     parameter int N_XALU         = 0,
@@ -85,24 +86,29 @@ module mayn_mp_soc #(
     logic [7:0][15:0]     win_base  [0:N_CORES-1];
     logic [7:0]           win_valid [0:N_CORES-1];
 
-    // Remote arbiter request per core (prioritizes dmem over imem within a core)
-    logic [N_CORES-1:0] rem_req;
-    logic               rem_is_dmem [0:N_CORES-1];
-    logic               rem_we      [0:N_CORES-1];
-    logic [11:0]        rem_tile    [0:N_CORES-1];
-    logic [15:0]        rem_offset  [0:N_CORES-1];
-    logic [XLEN-1:0]    rem_wdata   [0:N_CORES-1];
+    // Remote arbiter request per master (cores 0..N_CORES-1 + DMA at N_CORES)
+    localparam int N_DMA_A   = (N_DMA > 0) ? N_DMA : 1;
+    localparam int N_MASTERS = N_CORES + N_DMA;
+    localparam int DMA_MID_BASE = N_CORES;
+    logic [N_MASTERS-1:0] rem_req;
+    logic                 rem_is_dmem [0:N_CORES-1];
+    logic                 rem_we      [0:N_MASTERS-1];
+    logic [11:0]          rem_tile    [0:N_MASTERS-1];
+    logic [15:0]          rem_offset  [0:N_MASTERS-1];
+    logic [XLEN-1:0]      rem_wdata   [0:N_MASTERS-1];
 
     // Per-tile parallel crossbar grant signals (eliminates single-bus contention!)
-    localparam int CIDW    = (N_CORES <= 1) ? 1 : $clog2(N_CORES);
+    localparam int CIDW    = (N_MASTERS <= 1) ? 1 : $clog2(N_MASTERS);
     localparam int N_MB_A  = (N_MBOX > 0) ? N_MBOX : 1;
     localparam int N_DIV_A = (N_DIV  > 0) ? N_DIV  : 1;
     localparam int N_FPU_A = (N_FPU  > 0) ? N_FPU  : 1;
     localparam int N_XA_A  = (N_XALU > 0) ? N_XALU : 1;
     logic [CIDW-1:0] rr_ptr;
 
-    logic               sram_gnt_v, dma_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v, sys_gnt_v;
-    logic [CIDW-1:0]    sram_gnt_id, dma_gnt_id, shuart_gnt_id, sd_gnt_id, fb_gnt_id, ps2_gnt_id, sys_gnt_id;
+    logic               sram_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v, sys_gnt_v;
+    logic [CIDW-1:0]    sram_gnt_id, shuart_gnt_id, sd_gnt_id, fb_gnt_id, ps2_gnt_id, sys_gnt_id;
+    logic [N_DMA_A-1:0] dma_gnt_v;
+    logic [CIDW-1:0]    dma_gnt_id  [0:N_DMA_A-1];
     logic [N_MB_A-1:0]  mb_gnt_v;
     logic [CIDW-1:0]    mb_gnt_id   [0:N_MB_A-1];
     logic [N_DIV_A-1:0] div_gnt_v;
@@ -117,8 +123,8 @@ module mayn_mp_soc #(
     wire [7:0]          sys_core_num = sys_offset[12:5] - 8'd8;
     wire [4:0]          sys_core_reg = sys_offset[4:0];
 
-    logic [XLEN-1:0] rem_rdata_c [0:N_CORES-1];
-    logic            rem_ready_c [0:N_CORES-1];
+    logic [XLEN-1:0] rem_rdata_c [0:N_MASTERS-1];
+    logic            rem_ready_c [0:N_MASTERS-1];
 
     // Core 0 local UART signals
     logic       c0_uart_tx_v, c0_uart_rx_req;
@@ -496,7 +502,7 @@ module mayn_mp_soc #(
     // ------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) rr_ptr <= '0;
-        else if (int'(rr_ptr) + 1 >= N_CORES) rr_ptr <= '0;
+        else if (int'(rr_ptr) + 1 >= N_MASTERS) rr_ptr <= '0;
         else        rr_ptr <= rr_ptr + 1'b1;
     end
 
@@ -505,25 +511,30 @@ module mayn_mp_soc #(
         int idx_i;
         logic [CIDW-1:0] idx;
         sram_gnt_v   = 1'b0; sram_gnt_id   = '0;
-        dma_gnt_v    = 1'b0; dma_gnt_id    = '0;
         shuart_gnt_v = 1'b0; shuart_gnt_id = '0;
         sd_gnt_v     = 1'b0; sd_gnt_id     = '0;
         fb_gnt_v     = 1'b0; fb_gnt_id     = '0;
         ps2_gnt_v    = 1'b0; ps2_gnt_id    = '0;
         sys_gnt_v    = 1'b0; sys_gnt_id    = '0;
         for (int m0 = 0; m0 < N_MB_A; m0++)  begin mb_gnt_v[m0]   = 1'b0; mb_gnt_id[m0]   = '0; end
+        for (int dm0 = 0; dm0 < N_DMA_A; dm0++) begin dma_gnt_v[dm0] = 1'b0; dma_gnt_id[dm0] = '0; end
         for (int d0 = 0; d0 < N_DIV_A; d0++) begin div_gnt_v[d0]  = 1'b0; div_gnt_id[d0]  = '0; end
         for (int f0 = 0; f0 < N_FPU_A; f0++) begin fpu_gnt_v[f0]  = 1'b0; fpu_gnt_id[f0]  = '0; end
         for (int a0 = 0; a0 < N_XA_A; a0++)  begin xalu_gnt_v[a0] = 1'b0; xalu_gnt_id[a0] = '0; end
-        for (int i = 0; i < N_CORES; i++) begin
+        for (int i = 0; i < N_MASTERS; i++) begin
             idx_i = int'(rr_ptr) + i;
-            if (idx_i >= N_CORES) idx_i = idx_i - N_CORES;
+            if (idx_i >= N_MASTERS) idx_i = idx_i - N_MASTERS;
             idx = CIDW'(idx_i);
             if (rem_req[idx]) begin
                 if (!sram_gnt_v   && rem_tile[idx] == 12'h100) begin sram_gnt_v   = 1'b1; sram_gnt_id   = idx; end
                 if (!shuart_gnt_v && rem_tile[idx] == 12'h300) begin shuart_gnt_v = 1'b1; shuart_gnt_id = idx; end
                 if (!sd_gnt_v     && rem_tile[idx] == 12'h400) begin sd_gnt_v     = 1'b1; sd_gnt_id     = idx; end
-                if (!dma_gnt_v    && rem_tile[idx] == 12'h500) begin dma_gnt_v    = 1'b1; dma_gnt_id    = idx; end
+                for (int dm1 = 0; dm1 < N_DMA; dm1++) begin
+                    if (!dma_gnt_v[dm1] && rem_tile[idx] == 12'(12'h500 + dm1)) begin
+                        dma_gnt_v[dm1]  = 1'b1;
+                        dma_gnt_id[dm1] = idx;
+                    end
+                end
                 if (!fb_gnt_v     && rem_tile[idx] == 12'h800) begin fb_gnt_v     = 1'b1; fb_gnt_id     = idx; end
                 if (!ps2_gnt_v    && rem_tile[idx] == 12'h900) begin ps2_gnt_v    = 1'b1; ps2_gnt_id    = idx; end
                 if (!sys_gnt_v    && rem_tile[idx] == 12'h380) begin sys_gnt_v    = 1'b1; sys_gnt_id    = idx; end
@@ -555,45 +566,56 @@ module mayn_mp_soc #(
         end
     end
 
-    // DMA Engine (Tile 0x500) with autonomous master port into Shared SRAM
-    logic [XLEN-1:0] dma_reg_rdata;
-    logic            dma_reg_ready;
-    logic            dma_sram_req, dma_sram_we;
-    logic [15:0]     dma_sram_offset;
-    logic [XLEN-1:0] dma_sram_wdata;
+    // DMA Engines (Tiles 0x500..0x500+N_DMA-1) as autonomous masters on rem_* tile fabric
+    logic [XLEN-1:0] dma_reg_rdata [0:N_DMA_A-1];
+    logic            dma_reg_ready [0:N_DMA_A-1];
+    logic            dma_sram_req  [0:N_DMA_A-1];
+    logic            dma_sram_we   [0:N_DMA_A-1];
+    logic [15:0]     dma_sram_tile [0:N_DMA_A-1];
+    logic [15:0]     dma_sram_offset [0:N_DMA_A-1];
+    logic [XLEN-1:0] dma_sram_wdata  [0:N_DMA_A-1];
 
-    // Shared SRAM (Tile 0x100): cores get priority, DMA runs on every idle SRAM cycle!
-    wire dma_sram_gnt = dma_sram_req && !sram_gnt_v;
-    wire sram_req     = sram_gnt_v || dma_sram_gnt;
+    // Shared SRAM (Tile 0x100)
+    wire sram_req     = sram_gnt_v;
     logic [XLEN-1:0] sram_rdata;
     logic            sram_ready;
 
     generate
-        if (HAS_DMA) begin : gen_dma
+        for (genvar dm = 0; dm < N_DMA; dm++) begin : gen_dma
+            localparam int DM_MID = DMA_MID_BASE + dm;
+            assign rem_req[DM_MID]    = dma_sram_req[dm];
+            assign rem_we[DM_MID]     = dma_sram_we[dm];
+            assign rem_tile[DM_MID]   = dma_sram_tile[dm][11:0];
+            assign rem_offset[DM_MID] = dma_sram_offset[dm];
+            assign rem_wdata[DM_MID]  = dma_sram_wdata[dm];
+
             mayn_dma #(.XLEN(XLEN)) u_dma (
                 .clk         (clk),
                 .rst_n       (rst_n),
-                .reg_req     (dma_gnt_v),
-                .reg_we      (rem_we[dma_gnt_id]),
-                .reg_offset  (rem_offset[dma_gnt_id][2:0]),
-                .reg_wdata   (rem_wdata[dma_gnt_id]),
-                .reg_rdata   (dma_reg_rdata),
-                .reg_ready   (dma_reg_ready),
-                .sram_req    (dma_sram_req),
-                .sram_we     (dma_sram_we),
-                .sram_offset (dma_sram_offset),
-                .sram_wdata  (dma_sram_wdata),
-                .sram_rdata  (sram_rdata),
-                .sram_ready  (sram_ready),
-                .sram_grant  (dma_sram_gnt)
+                .reg_req     (dma_gnt_v[dm]),
+                .reg_we      (rem_we[dma_gnt_id[dm]]),
+                .reg_offset  (rem_offset[dma_gnt_id[dm]][2:0]),
+                .reg_wdata   (rem_wdata[dma_gnt_id[dm]]),
+                .reg_rdata   (dma_reg_rdata[dm]),
+                .reg_ready   (dma_reg_ready[dm]),
+                .sram_req    (dma_sram_req[dm]),
+                .sram_we     (dma_sram_we[dm]),
+                .sram_tile   (dma_sram_tile[dm]),
+                .sram_offset (dma_sram_offset[dm]),
+                .sram_wdata  (dma_sram_wdata[dm]),
+                .sram_rdata  (rem_rdata_c[DM_MID]),
+                .sram_ready  (rem_ready_c[DM_MID]),
+                .sram_grant  (rem_ready_c[DM_MID])
             );
-        end else begin : gen_no_dma
-            assign dma_reg_rdata   = '0;
-            assign dma_reg_ready   = 1'b1;
-            assign dma_sram_req    = 1'b0;
-            assign dma_sram_we     = 1'b0;
-            assign dma_sram_offset = '0;
-            assign dma_sram_wdata  = '0;
+        end
+        if (N_DMA == 0) begin : gen_no_dma
+            assign dma_reg_rdata[0]   = '0;
+            assign dma_reg_ready[0]   = 1'b1;
+            assign dma_sram_req[0]    = 1'b0;
+            assign dma_sram_we[0]     = 1'b0;
+            assign dma_sram_tile[0]   = 16'h0100;
+            assign dma_sram_offset[0] = '0;
+            assign dma_sram_wdata[0]  = '0;
         end
     endgenerate
 
@@ -601,9 +623,9 @@ module mayn_mp_soc #(
         .clk    (clk),
         .rst_n  (rst_n),
         .req    (sram_req),
-        .we     (sram_gnt_v ? rem_we[sram_gnt_id]     : dma_sram_we),
-        .offset (sram_gnt_v ? rem_offset[sram_gnt_id] : dma_sram_offset),
-        .wdata  (sram_gnt_v ? rem_wdata[sram_gnt_id]  : dma_sram_wdata),
+        .we     (rem_we[sram_gnt_id]),
+        .offset (rem_offset[sram_gnt_id]),
+        .wdata  (rem_wdata[sram_gnt_id]),
         .rdata  (sram_rdata),
         .ready  (sram_ready)
     );
@@ -817,7 +839,7 @@ module mayn_mp_soc #(
     // Shared System Control (Tile 0x380). Resource descriptors are constants
     // selected directly by address, so discovery has no selector races.
     localparam int RESOURCE_COUNT = N_CORES + 2 + N_MBOX + (HAS_SD ? 1 : 0) +
-                                    (HAS_DMA ? 1 : 0) + N_DIV + N_FPU +
+                                    N_DMA + N_DIV + N_FPU +
                                     (HAS_FB ? 1 : 0) + (HAS_PS2 ? 1 : 0) + N_XALU;
     logic [XLEN-1:0] sys_rdata;
     always_comb begin
@@ -847,10 +869,8 @@ module mayn_mp_soc #(
             if (ri == cursor) begin rclass = 16'h0005; rtile = 16'h0400; rcaps = 32'h1; rpolicy = 32'h1; rcapacity = XLEN'(512); end
             cursor += 1;
         end
-        if (HAS_DMA) begin
-            if (ri == cursor) begin rclass = 16'h0006; rtile = 16'h0500; rcaps = 32'h3; rpolicy = 32'h1; end
-            cursor += 1;
-        end
+        if (ri >= cursor && ri < cursor + N_DMA) begin rclass = 16'h0006; rinst = 16'(ri-cursor); rtile = 16'(1280 + ri-cursor); rcaps = 32'h3; rpolicy = 32'h1; end
+        cursor += N_DMA;
         if (ri >= cursor && ri < cursor + N_DIV) begin rclass = 16'h0007; rinst = 16'(ri-cursor); rtile = 16'(1536 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h1; end
         cursor += N_DIV;
         if (ri >= cursor && ri < cursor + N_FPU) begin rclass = 16'h0008; rinst = 16'(ri-cursor); rtile = 16'(1792 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h1; end
@@ -893,17 +913,14 @@ module mayn_mp_soc #(
         end
     end
 
-    // Per-core crossbar response mux
+    // Per-master crossbar response mux (cores + DMA masters)
     always_comb begin
-        for (int c2 = 0; c2 < N_CORES; c2++) begin
+        for (int c2 = 0; c2 < N_MASTERS; c2++) begin
             rem_rdata_c[c2] = '0;
             rem_ready_c[c2] = 1'b0;
             if (sram_gnt_v && (int'(sram_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = sram_rdata;
                 rem_ready_c[c2] = sram_ready;
-            end else if (dma_gnt_v && (int'(dma_gnt_id) == c2)) begin
-                rem_rdata_c[c2] = dma_reg_rdata;
-                rem_ready_c[c2] = dma_reg_ready;
             end else if (sd_gnt_v && (int'(sd_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = sd_rdata;
                 rem_ready_c[c2] = sd_ready;
@@ -920,6 +937,12 @@ module mayn_mp_soc #(
                 rem_rdata_c[c2] = sys_rdata;
                 rem_ready_c[c2] = 1'b1;
             end else begin
+                for (int dm2 = 0; dm2 < N_DMA; dm2++) begin
+                    if (dma_gnt_v[dm2] && (int'(dma_gnt_id[dm2]) == c2)) begin
+                        rem_rdata_c[c2] = dma_reg_rdata[dm2];
+                        rem_ready_c[c2] = dma_reg_ready[dm2];
+                    end
+                end
                 for (int m2 = 0; m2 < N_MBOX; m2++) begin
                     if (mb_gnt_v[m2] && (int'(mb_gnt_id[m2]) == c2)) begin
                         rem_rdata_c[c2] = mb_rdata[m2];

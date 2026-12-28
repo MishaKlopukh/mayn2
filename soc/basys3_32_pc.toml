@@ -20,7 +20,7 @@ count = 5
 [modules]
 mbox       = 4
 uart       = 1
-dma        = 1
+dma        = 2
 div        = 1
 fpu        = 1
 vga        = 1

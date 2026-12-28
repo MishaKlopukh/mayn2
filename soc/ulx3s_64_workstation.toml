@@ -13,7 +13,7 @@ fpu_half_clk = true
 [modules]
 mbox      = 4
 uart      = 1
-dma       = 1
+dma       = 2
 div       = 2
 fpu       = 4
 xalu      = 4
