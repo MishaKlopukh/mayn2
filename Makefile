@@ -15,7 +15,7 @@ EMU_HDRS = $(wildcard emu/*.h)
 
 BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg $(BUILD)/bin2hex
 
-.PHONY: all clean test test-addressing rtl rtl-mp rtl-mixed test-rtl test-rtl-mixed test-dma-intc test-div-fpu test-cc config maynix test-maynix run-maynix
+.PHONY: all clean test test-addressing test-constant-memory rtl rtl-mp rtl-mixed test-rtl test-rtl-mixed test-dma-intc test-div-fpu test-cc config maynix test-maynix run-maynix
 
 all: $(BINS)
 
@@ -53,6 +53,12 @@ config: $(BUILD)/mayn_cfg
 	$(BUILD)/mayn_cfg -i
 
 test-addressing: $(BUILD)/mayn_as | $(BUILD)
+	$(CC) $(CFLAGS) emu/test_bank_layout.c -o $(BUILD)/test_bank_layout
+	$(BUILD)/test_bank_layout
+	$(CC) $(CFLAGS) -DMAYN_BITS=64 emu/test_sram_lock.c emu/mod_sram.c -o $(BUILD)/test_sram_lock64
+	$(CC) $(CFLAGS) -DMAYN_BITS=32 emu/test_sram_lock.c emu/mod_sram.c -o $(BUILD)/test_sram_lock32
+	$(BUILD)/test_sram_lock64
+	$(BUILD)/test_sram_lock32
 	$(CC) $(CFLAGS) -DMAYN_BITS=64 emu/test_absolute.c emu/mayn_core.c -o $(BUILD)/test_absolute64
 	$(CC) $(CFLAGS) -DMAYN_BITS=32 emu/test_absolute.c emu/mayn_core.c -o $(BUILD)/test_absolute32
 	$(BUILD)/test_absolute64
@@ -62,7 +68,29 @@ test-addressing: $(BUILD)/mayn_as | $(BUILD)
 	$(BUILD)/mayn_as -o $(BUILD)/compact_absolute64.bin examples/09_compact_absolute64.masm
 	test `wc -c < $(BUILD)/compact_absolute64.bin` -eq 32
 
-test: all test-addressing
+test-constant-memory: all
+	$(MAKE) -C maynix build/maynix_cc build/maynix_as
+	cd maynix && build/maynix_cc -O2 --soc include/maynix/soc.masm -o ../$(BUILD)/constant_memory.masm ../examples/c/04_constant_memory.c
+	cd maynix && build/maynix_as -o ../$(BUILD)/constant_memory64.bin ../$(BUILD)/constant_memory.masm
+	cd maynix && build/maynix_as -32 -o ../$(BUILD)/constant_memory32.bin ../$(BUILD)/constant_memory.masm
+	$(BUILD)/mayn_emu $(BUILD)/constant_memory64.bin | grep '^P$$'
+	$(BUILD)/mayn32_emu $(BUILD)/constant_memory32.bin | grep '^P$$'
+	grep -q '#512' $(BUILD)/constant_memory.masm
+	grep -q '~> 512' $(BUILD)/constant_memory.masm
+	cd maynix && build/maynix_cc -O0 --soc include/maynix/soc.masm -o ../$(BUILD)/constant_memory_o0.masm ../examples/c/04_constant_memory.c
+	cd maynix && build/maynix_as -o ../$(BUILD)/constant_memory_o0_64.bin ../$(BUILD)/constant_memory_o0.masm
+	cd maynix && build/maynix_as -32 -o ../$(BUILD)/constant_memory_o0_32.bin ../$(BUILD)/constant_memory_o0.masm
+	$(BUILD)/mayn_emu $(BUILD)/constant_memory_o0_64.bin | grep '^P$$'
+	$(BUILD)/mayn32_emu $(BUILD)/constant_memory_o0_32.bin | grep '^P$$'
+	grep -q '#512' $(BUILD)/constant_memory_o0.masm
+	grep -q '~> 512' $(BUILD)/constant_memory_o0.masm
+	cd maynix && build/maynix_cc -O2 --soc include/maynix/soc.masm -o ../$(BUILD)/struct_pointers.masm ../examples/c/05_struct_pointers.c
+	cd maynix && build/maynix_as -o ../$(BUILD)/struct_pointers64.bin ../$(BUILD)/struct_pointers.masm
+	cd maynix && build/maynix_as -32 -o ../$(BUILD)/struct_pointers32.bin ../$(BUILD)/struct_pointers.masm
+	$(BUILD)/mayn_emu $(BUILD)/struct_pointers64.bin | grep '^P$$'
+	$(BUILD)/mayn32_emu $(BUILD)/struct_pointers32.bin | grep '^P$$'
+
+test: all test-addressing test-constant-memory
 	@echo "--- 01_hello (64b & 32b) ---"
 	$(BUILD)/mayn_as -o $(BUILD)/01.bin examples/01_hello.masm
 	$(BUILD)/mayn_emu $(BUILD)/01.bin
@@ -79,16 +107,16 @@ test: all test-addressing
 	$(BUILD)/mayn_as -32 -o $(BUILD)/03_32.bin examples/03_timer.masm
 	$(BUILD)/mayn32_emu -d $(BUILD)/03_32.bin
 	@echo "--- 04_multicore (64b & 32b) ---"
-	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/04_c0.bin examples/04_multicore_core0.masm
-	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/04_c1.bin examples/04_multicore_core1.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/04_c0.bin examples/04_multicore_core0.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/04_c1.bin examples/04_multicore_core1.masm
 	$(BUILD)/mayn_soc_emu -n 2 -c 0:$(BUILD)/04_c0.bin -c 1:$(BUILD)/04_c1.bin | grep '^M$$'
-	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/04_c0_32.bin examples/04_multicore_core0.masm
-	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/04_c1_32.bin examples/04_multicore_core1.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/04_c0_32.bin examples/04_multicore_core0.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/04_c1_32.bin examples/04_multicore_core1.masm
 	$(BUILD)/mayn32_soc_emu -n 2 -c 0:$(BUILD)/04_c0_32.bin -c 1:$(BUILD)/04_c1_32.bin | grep '^M$$'
 	@echo "--- 05_provision_muxer (64b & 32b) ---"
-	$(BUILD)/mayn_as -DWIN_SIZE=0x100000 -o $(BUILD)/05.bin examples/05_provision_muxer.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/05.bin examples/05_provision_muxer.masm
 	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/05.bin | grep '^P$$'
-	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/05_32.bin examples/05_provision_muxer.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/05_32.bin examples/05_provision_muxer.masm
 	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/05_32.bin | grep '^P$$'
 	@echo "--- 10_compact_portal (64b & 32b) ---"
 	$(BUILD)/mayn_as -o $(BUILD)/10.bin examples/10_compact_portal.masm
@@ -140,18 +168,22 @@ test-rtl-mixed: all rtl-mixed
 	$(BUILD)/mayn64_mixed_rtl -v -c 0:$(BUILD)/c01_64.bin
 
 test-dma-intc: all rtl-mp
-	$(BUILD)/mayn_as -o $(BUILD)/06_64.bin examples/06_dma_and_intc.masm
-	$(BUILD)/mayn_as -32 -o $(BUILD)/06_32.bin examples/06_dma_and_intc.masm
+	iverilog -g2012 -s tb_dma_wide -Ptb_dma_wide.XLEN=32 -o $(BUILD)/dma_wide32 rtl/mayn_dma.sv rtl/tb_dma_wide.sv
+	vvp $(BUILD)/dma_wide32
+	iverilog -g2012 -s tb_dma_wide -Ptb_dma_wide.XLEN=64 -o $(BUILD)/dma_wide64 rtl/mayn_dma.sv rtl/tb_dma_wide.sv
+	vvp $(BUILD)/dma_wide64
+	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/06_64.bin examples/06_dma_and_intc.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/06_32.bin examples/06_dma_and_intc.masm
 	@echo "--- DMA + INTC on C Emulator (64b & 32b) ---"
-	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/06_64.bin
-	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/06_32.bin
+	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/06_64.bin | grep '^M4$$'
+	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/06_32.bin | grep '^M4$$'
 	@echo "--- DMA + INTC on Pipelined Verilator RTL (32b & 64b) ---"
-	$(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/06_32.bin
-	$(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/06_64.bin
+	$(BUILD)/mayn32_mp_rtl -v -c 0:$(BUILD)/06_32.bin | grep '^M4$$'
+	$(BUILD)/mayn64_mp_rtl -v -c 0:$(BUILD)/06_64.bin | grep '^M4$$'
 
 test-div-fpu: all rtl-mp
-	$(BUILD)/mayn_as -o $(BUILD)/07_64.bin examples/07_div_and_fpu.masm
-	$(BUILD)/mayn_as -32 -o $(BUILD)/07_32.bin examples/07_div_and_fpu.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/07_64.bin examples/07_div_and_fpu.masm
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/07_32.bin examples/07_div_and_fpu.masm
 	@echo "--- Divider + FPU on C Emulator (64b & 32b) ---"
 	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/07_64.bin
 	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/07_32.bin

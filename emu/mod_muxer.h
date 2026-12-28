@@ -3,7 +3,11 @@
 
 #include "mayn_types.h"
 
-#define MUXER_WINDOWS 8
+#if MAYN_BITS == 64
+#define MUXER_WINDOWS 255
+#else
+#define MUXER_WINDOWS 15
+#endif
 #define COMPACT_PORTALS 8
 #define PORTAL_BASE_ADDR 0xE00
 #define PORTAL_WORDS 32

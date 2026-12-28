@@ -12,8 +12,8 @@
 
 .include "../std/soc.masm"
 
-.const DIV_BASE 0x30000
-.const FPU_BASE 0x40000
+.const DIV_BASE WIN_SIZE * 3
+.const FPU_BASE WIN_SIZE * 4
 .const TILE_DIV 0x600
 .const TILE_FPU 0x700
 

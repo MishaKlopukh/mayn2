@@ -7,6 +7,8 @@ void mod_muxer_init(mod_muxer_t *m) {
         m->win[i].tile = 0;
         m->win[i].base = 0;
         m->win[i].ctrl = 0;
+    }
+    for (int i = 0; i < COMPACT_PORTALS; i++) {
         m->portal[i].tile = 0;
         m->portal[i].base = 0;
         m->portal[i].ctrl = 0;
@@ -14,7 +16,8 @@ void mod_muxer_init(mod_muxer_t *m) {
 }
 
 bus_status_t mod_muxer_read(mod_muxer_t *m, mayn_word_t offset, mayn_word_t *val) {
-    mayn_word_t i = m->idx % MUXER_WINDOWS;
+    mayn_word_t i = m->idx;
+    if (offset >= 1 && offset <= 3 && i >= MUXER_WINDOWS) { *val = 0; return BUS_OK; }
     switch (offset) {
         case 0x00: *val = m->idx; return BUS_OK;
         case 0x01: *val = m->win[i].tile; return BUS_OK;
@@ -33,9 +36,10 @@ bus_status_t mod_muxer_read(mod_muxer_t *m, mayn_word_t offset, mayn_word_t *val
 }
 
 bus_status_t mod_muxer_write(mod_muxer_t *m, mayn_word_t offset, mayn_word_t val) {
-    mayn_word_t i = m->idx % MUXER_WINDOWS;
+    mayn_word_t i = m->idx;
+    if (offset >= 1 && offset <= 3 && i >= MUXER_WINDOWS) return BUS_OK;
     switch (offset) {
-        case 0x00: m->idx = val % MUXER_WINDOWS; return BUS_OK;
+        case 0x00: m->idx = val & (MUXER_WINDOWS == 255 ? 255 : 15); return BUS_OK;
         case 0x01: m->win[i].tile = val; return BUS_OK;
         case 0x02: m->win[i].base = val; return BUS_OK;
         case 0x03: m->win[i].ctrl = val; return BUS_OK;

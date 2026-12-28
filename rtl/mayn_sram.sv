@@ -10,7 +10,7 @@ module mayn_sram #(
     input  logic            rst_n,
     input  logic            req,
     input  logic            we,
-    input  logic [15:0]     offset,
+    input  logic [XLEN-1:0] offset,
     input  logic [XLEN-1:0] wdata,
     output logic [XLEN-1:0] rdata,
     output logic            ready
@@ -23,7 +23,7 @@ module mayn_sram #(
     logic [AW-1:0]   rd_a;
     logic            lock_q;
 
-    wire is_lock = (int'(offset) == WORDS) || (offset == 16'hFFFF);
+    wire is_lock = (offset == XLEN'(WORDS)) || (offset == XLEN'(16'hFFFF));
     wire rd_hit  = rd_v && (rd_a == offset[AW-1:0]);
 
     // Pure synchronous BRAM array (no async reset -> infers RAMB36E1 / DP16KD)

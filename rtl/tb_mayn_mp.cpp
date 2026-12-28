@@ -103,6 +103,7 @@ int main(int argc, char **argv) {
                 MAYN_XLEN, (int)dut->all_halted, (unsigned long long)cycles);
     }
 
+    int status = dut->all_halted ? 0 : 1;
     delete dut;
-    return 0;
+    return status;
 }

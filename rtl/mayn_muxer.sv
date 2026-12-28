@@ -1,5 +1,5 @@
 // Synthesizable Per-Core Programmable Muxer (0x0008..0x000F)
-// Exposes 8 segment windows + read-only CORE_ID (0x0C) and CORE_COUNT (0x0D).
+// Selector zero is local; the remaining selectors configure remote windows.
 
 module mayn_muxer #(
     parameter int XLEN       = 32,
@@ -10,19 +10,21 @@ module mayn_muxer #(
     input  logic            rst_n,
     input  logic            we,
     input  logic [2:0]      offset,
-    input  logic [15:0]     wdata,
+    input  logic [XLEN-1:0] wdata,
     output logic [XLEN-1:0] rdata,
 
-    output logic [7:0][11:0]     win_tile,
-    output logic [7:0][15:0]     win_base,
-    output logic [7:0]           win_valid
+    output logic [((XLEN == 64) ? 255 : 15)-1:0][11:0] win_tile,
+    output logic [((XLEN == 64) ? 255 : 15)-1:0][XLEN-1:0] win_base,
+    output logic [((XLEN == 64) ? 255 : 15)-1:0] win_valid
 );
-    logic [2:0] idx;
+    localparam int NWIN = (XLEN == 64) ? 255 : 15;
+    localparam int IDX_W = (XLEN == 64) ? 8 : 4;
+    logic [IDX_W-1:0] idx;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            idx <= 3'd0;
-            for (int i = 0; i < 8; i++) begin
+            idx <= '0;
+            for (int i = 0; i < NWIN; i++) begin
                 win_tile[i]  <= '0;
                 win_base[i]  <= '0;
                 win_valid[i] <= 1'b0;
@@ -34,10 +36,10 @@ module mayn_muxer #(
             win_valid[1] <= 1'b1;
         end else if (we) begin
             case (offset)
-                3'h0: idx            <= wdata[2:0];
-                3'h1: win_tile[idx]  <= wdata[11:0];
-                3'h2: win_base[idx]  <= wdata[15:0];
-                3'h3: win_valid[idx] <= wdata[0];
+                3'h0: idx            <= wdata[IDX_W-1:0];
+                3'h1: if (int'(idx) < NWIN) win_tile[idx] <= wdata[11:0];
+                3'h2: if (int'(idx) < NWIN) win_base[idx] <= wdata;
+                3'h3: if (int'(idx) < NWIN) win_valid[idx] <= wdata[0];
                 default: ;
             endcase
         end
@@ -45,10 +47,10 @@ module mayn_muxer #(
 
     always_comb begin
         case (offset)
-            3'h0: rdata = {{(XLEN-3){1'b0}}, idx};
-            3'h1: rdata = {{(XLEN-12){1'b0}}, win_tile[idx]};
-            3'h2: rdata = {{(XLEN-16){1'b0}}, win_base[idx]};
-            3'h3: rdata = {{(XLEN-1){1'b0}}, win_valid[idx]};
+            3'h0: rdata = XLEN'(idx);
+            3'h1: rdata = (int'(idx) < NWIN) ? XLEN'(win_tile[idx]) : '0;
+            3'h2: rdata = (int'(idx) < NWIN) ? win_base[idx] : '0;
+            3'h3: rdata = (int'(idx) < NWIN) ? XLEN'(win_valid[idx]) : '0;
             3'h4: rdata = XLEN'(CORE_ID);
             3'h5: rdata = XLEN'(CORE_COUNT);
             default: rdata = '0;

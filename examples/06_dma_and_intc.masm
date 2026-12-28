@@ -15,8 +15,8 @@
 
 .include "../std/soc.masm"
 
-.const SHRAM       0x10000
-.const DMA_BASE    0x30000
+.const SHRAM       WIN_SIZE
+.const DMA_BASE    WIN_SIZE * 3
 .const TILE_DMA    0x500
 
 .const INT_VEC     0x0038

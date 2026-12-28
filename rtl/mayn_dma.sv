@@ -19,7 +19,7 @@ module mayn_dma #(
     output logic            sram_req,
     output logic            sram_we,
     output logic [15:0]     sram_tile,
-    output logic [15:0]     sram_offset,
+    output logic [XLEN-1:0] sram_offset,
     output logic [XLEN-1:0] sram_wdata,
     input  logic [XLEN-1:0] sram_rdata,
     input  logic            sram_ready,
@@ -56,7 +56,8 @@ module mayn_dma #(
                             idx_q     <= '0;
                             is_fill_q <= (reg_wdata == XLEN'(2));
                             buf_q     <= src_q;
-                            state     <= (reg_wdata == XLEN'(2)) ? D_WRITE : D_READ;
+                            if (reg_wdata == XLEN'(2)) state <= D_WRITE;
+                            else state <= D_READ;
                         end
                     end
                     3'h6: src_tile_q <= reg_wdata[15:0];
@@ -77,7 +78,8 @@ module mayn_dma #(
                                 state <= D_IDLE;
                             end else begin
                                 idx_q <= idx_q + XLEN'(1);
-                                state <= is_fill_q ? D_WRITE : D_READ;
+                                if (is_fill_q) state <= D_WRITE;
+                                else state <= D_READ;
                             end
                         end
                     end
@@ -110,8 +112,7 @@ module mayn_dma #(
         sram_req    = (state == D_READ) || (state == D_WRITE);
         sram_we     = (state == D_WRITE);
         sram_tile   = (state == D_READ) ? src_tile_q : dst_tile_q;
-        sram_offset = (state == D_READ) ? (src_q[15:0] + idx_q[15:0])
-                                        : (dst_q[15:0] + idx_q[15:0]);
+        sram_offset = (state == D_READ) ? (src_q + idx_q) : (dst_q + idx_q);
         sram_wdata  = buf_q;
     end
 endmodule

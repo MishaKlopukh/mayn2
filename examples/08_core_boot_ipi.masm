@@ -13,9 +13,9 @@
 
 .include "../std/soc.masm"
 
-.const SHRAM      0x10000
+.const SHRAM      WIN_SIZE
 .const INT_PEND   0x003A
-.const C1_BASE    0x30000
+.const C1_BASE    WIN_SIZE * 3
 .const C1_CTRL    C1_BASE + SYS_CORE_BASE + SYS_CORE_STRIDE
 .const C1_RST     C1_CTRL + 0
 .const C1_HALTED  C1_CTRL + 1

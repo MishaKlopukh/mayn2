@@ -107,16 +107,16 @@ System Control reports portal count and aperture size at offsets `0x0007` and
 `0x0008`. Portal data overlays only data space, so the same LRAM addresses
 remain executable and the reservation costs no instruction capacity.
 
-Addresses `>= WIN_SIZE` are decoded through the core's **8 Muxer Windows** (`win = addr[WIN_BITS+2:WIN_BITS] - 1`, where `WIN_BITS = 20` / `1Mw` on **MAYN64** and `WIN_BITS = 19` / `512Kw` on **MAYN32**; overrideable with `-w` in the emulator and discoverable at System Control offset `0x0005`):
+The core decodes region selectors in bits 55:48 on MAYN64 and 23:20 on MAYN32. Selector 0 is local; selectors 1 onward select remote windows. Window offsets are 48 bits and 20 bits respectively. MAYNIX currently manages the first eight remote windows. The table below describes their reset mappings; the CPU base of window `n` is `(n + 1) * WIN_SIZE`.
 
 | MAYN64 Virtual Range | MAYN32 Virtual Range | Window | Default Reset Mapping |
 |---|---|---|---|
-| `0x100000..0x1FFFFF` | `0x080000..0x0FFFFF` | Window 0 | Tile `0x100` (Shared SRAM), offset `0`, enabled |
-| `0x200000..0x2FFFFF` | `0x100000..0x17FFFF` | Window 1 | Tile `0x200` (Mailbox 0), offset `0`, enabled |
-| `0x300000..0x3FFFFF` | `0x180000..0x1FFFFF` | Window 2 | Disabled (available for dynamic mapping) |
-| `0x400000..0x8FFFFF` | `0x200000..0x47FFFF` | Windows 3–7 | Disabled (available for dynamic mapping) |
+| `0x1000000000000` | `0x100000` | Window 0 | Tile `0x100` (Shared SRAM), offset `0`, enabled |
+| `0x2000000000000` | `0x200000` | Window 1 | Tile `0x200` (Mailbox 0), offset `0`, enabled |
+| `0x3000000000000` | `0x300000` | Window 2 | Disabled (available for dynamic mapping) |
+| `0x4000000000000` onward | `0x400000` onward | Windows 3–7 | Disabled (available for dynamic mapping) |
 
-Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts the base address inside a tile, even a 32-bit MAYN core (24-bit virtual address space = 64 MB view) can address **gigabytes of physical memory** via sliding windows, and each core has independent hardware memory isolation with zero page-table walk overhead.
+`MUX_TILE` selects a tile and `MUX_OFFSET` sets its base. Mapping does not enforce per-process bounds; the RTL's RAM capacity and peripheral offset widths remain implementation limits.
 
 ---
 
@@ -124,7 +124,7 @@ Because `MUX_TILE` is 12 bits (up to **4,096 tiles**) and `MUX_OFFSET` shifts th
 
 | Tile ID | Module | RTL / Emu | Register / Memory Interface |
 |---|---|---|---|
-| `0x100` | **Shared SRAM** | Both | `0x0000..0xFFFE`: Shared word RAM. `0xFFFF`: Hardware atomic test-and-set `LOCK` (read returns old value & sets `1`; write `0` releases). |
+| `0x100` | **Shared SRAM** | Both | Configured word RAM; offsets `0xFFFF` and `WORDS` are atomic test-and-set lock aliases (read returns old value and sets `1`; write `0` releases). |
 | `0x200..0x207` | **Mailboxes** | Both | `0x00`: `TX` (W: push word, stalls if full), `0x01`: `RX` (R: pop word, stalls if empty), `0x02`: `STATUS` (R: `[15:0]` = fill count, `bit 16` = empty, `bit 17` = full). 64-entry FWFT FIFO per mailbox. |
 | `0x300` | **Shared UART** | Both | `0x00`: `TX` (W), `0x01`: `RX` (R), `0x02`: `STATUS` (R). Allows worker cores to print to console. |
 | `0x380` | **Shared System Control** | Both | Global header at `0x0000`, per-core blocks at `0x0100 + k*0x20`, and resource descriptors at `0x1000 + i*8`; details below. |

@@ -63,7 +63,9 @@ module mayn_mp_soc #(
     input  logic [15:0]     load_addr,
     input  logic [XLEN-1:0] load_wdata
 );
-    localparam int WIN_BITS = (XLEN == 64) ? 20 : 19;
+    localparam int WIN_BITS = (XLEN == 64) ? 48 : 20;
+    localparam int SEL_BITS = (XLEN == 64) ? 8 : 4;
+    localparam int NWIN = (XLEN == 64) ? 255 : 15;
     localparam logic [XLEN-1:0] WIN_SIZE = XLEN'(1) << WIN_BITS;
 
     // Per-core signals
@@ -82,9 +84,9 @@ module mayn_mp_soc #(
     logic [XLEN-1:0] dmem_rdata [0:N_CORES-1];
     logic            dmem_ready [0:N_CORES-1];
 
-    logic [7:0][11:0]     win_tile  [0:N_CORES-1];
-    logic [7:0][15:0]     win_base  [0:N_CORES-1];
-    logic [7:0]           win_valid [0:N_CORES-1];
+    logic [NWIN-1:0][11:0] win_tile [0:N_CORES-1];
+    logic [NWIN-1:0][XLEN-1:0] win_base [0:N_CORES-1];
+    logic [NWIN-1:0] win_valid [0:N_CORES-1];
 
     // Remote arbiter request per master (cores 0..N_CORES-1 + DMA at N_CORES)
     localparam int N_DMA_A   = (N_DMA > 0) ? N_DMA : 1;
@@ -94,7 +96,7 @@ module mayn_mp_soc #(
     logic                 rem_is_dmem [0:N_CORES-1];
     logic                 rem_we      [0:N_MASTERS-1];
     logic [11:0]          rem_tile    [0:N_MASTERS-1];
-    logic [15:0]          rem_offset  [0:N_MASTERS-1];
+    logic [XLEN-1:0]      rem_offset  [0:N_MASTERS-1];
     logic [XLEN-1:0]      rem_wdata   [0:N_MASTERS-1];
 
     // Per-tile parallel crossbar grant signals (eliminates single-bus contention!)
@@ -118,7 +120,7 @@ module mayn_mp_soc #(
     logic [N_XA_A-1:0]  xalu_gnt_v;
     logic [CIDW-1:0]    xalu_gnt_id [0:N_XA_A-1];
     logic [XLEN-1:0]    cctrl_rdata  [0:N_CORES-1];
-    wire [15:0]         sys_offset = rem_offset[sys_gnt_id];
+    wire [15:0]         sys_offset = rem_offset[sys_gnt_id][15:0];
     wire                sys_core_sel = (sys_offset >= 16'h0100) && (sys_offset < 16'h1000);
     wire [7:0]          sys_core_num = sys_offset[12:5] - 8'd8;
     wire [4:0]          sys_core_reg = sys_offset[4:0];
@@ -239,7 +241,7 @@ module mayn_mp_soc #(
                 .rst_n     (core_rst_n),
                 .we        (mux_sel && !portal_cfg_sel && dmem_we[c]),
                 .offset    (dmem_addr[c][2:0]),
-                .wdata     (dmem_wdata[c][15:0]),
+                .wdata     (dmem_wdata[c]),
                 .rdata     (mux_rdata),
                 .win_tile  (win_tile[c]),
                 .win_base  (win_base[c]),
@@ -426,17 +428,17 @@ module mayn_mp_soc #(
             wire i_remote = imem_valid[c] && (imem_addr[c] >= WIN_SIZE);
 
             /* verilator lint_off UNUSEDSIGNAL */
-            wire [WIN_BITS+2:0] r_addr = d_remote ? dmem_addr[c][WIN_BITS+2:0] : imem_addr[c][WIN_BITS+2:0];
+            wire [XLEN-1:0] r_addr = d_remote ? dmem_addr[c] : imem_addr[c];
             /* verilator lint_on UNUSEDSIGNAL */
-            wire [2:0]          r_win  = r_addr[WIN_BITS+2:WIN_BITS] - 3'd1;
+            wire [SEL_BITS-1:0] r_win = r_addr[WIN_BITS +: SEL_BITS] - SEL_BITS'(1);
 
             assign rem_req[c]     = portal_sel ? portal_valid :
                                     ((d_remote || i_remote) && win_valid[c][r_win]);
             assign rem_is_dmem[c] = d_remote;
             assign rem_we[c]      = d_remote ? dmem_we[c] : 1'b0;
             assign rem_tile[c]    = portal_sel ? portal_tile : win_tile[c][r_win];
-            assign rem_offset[c]  = portal_sel ? portal_offset :
-                                    (win_base[c][r_win] + r_addr[15:0]);
+            assign rem_offset[c]  = portal_sel ? XLEN'(portal_offset) :
+                                    (win_base[c][r_win] + XLEN'(r_addr[WIN_BITS-1:0]));
             assign rem_wdata[c]   = dmem_wdata[c];
 
             // Instruction read mux
@@ -572,7 +574,7 @@ module mayn_mp_soc #(
     logic            dma_sram_req  [0:N_DMA_A-1];
     logic            dma_sram_we   [0:N_DMA_A-1];
     logic [15:0]     dma_sram_tile [0:N_DMA_A-1];
-    logic [15:0]     dma_sram_offset [0:N_DMA_A-1];
+    logic [XLEN-1:0] dma_sram_offset [0:N_DMA_A-1];
     logic [XLEN-1:0] dma_sram_wdata  [0:N_DMA_A-1];
 
     // Shared SRAM (Tile 0x100)
@@ -787,7 +789,7 @@ module mayn_mp_soc #(
                 .rst_n     (rst_n),
                 .req       (fb_gnt_v),
                 .we        (rem_we[fb_gnt_id]),
-                .offset    (rem_offset[fb_gnt_id]),
+                .offset    (rem_offset[fb_gnt_id][15:0]),
                 .wdata     (rem_wdata[fb_gnt_id]),
                 .rdata     (fb_rdata),
                 .ready     (fb_ready),

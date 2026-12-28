@@ -47,9 +47,9 @@
 
 /* Architecture-scaled Muxer windows. */
 #ifdef __MAYN32__
-#define WIN_SIZE          0x80000
-#else
 #define WIN_SIZE          0x100000
+#else
+#define WIN_SIZE          0x1000000000000
 #endif
 #define SHRAM_BASE        WIN_SIZE
 #define SHRAM_LOCK        (SHRAM_BASE + 0xFFFF)

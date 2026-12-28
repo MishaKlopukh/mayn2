@@ -441,11 +441,11 @@ int main(int argc, char **argv) {
 #if MAYN_BITS == 32
     mayn_word_t local_cells = 65536;
     mayn_word_t shared_cells = 262144;
-    mayn_word_t win_size = 524288;   /* 512Kw (0x80000 = 2 MB) per window */
+    mayn_word_t win_size = 0x100000; /* 20-bit word offset */
 #else
     mayn_word_t local_cells = 262144; /* 256Kw (2 MB) per-core local RAM */
     mayn_word_t shared_cells = 4194304; /* 4Mw (32 MB) default Shared RAM */
-    mayn_word_t win_size = 1048576;  /* 1Mw (0x100000 = 8 MB) per window */
+    mayn_word_t win_size = UINT64_C(0x1000000000000); /* 48-bit word offset */
 #endif
     uint64_t max_cycles = 0;
     int dump = 0, trace = 0, gui = 0;
