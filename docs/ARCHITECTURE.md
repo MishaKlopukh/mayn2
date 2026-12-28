@@ -154,8 +154,8 @@ Descriptor `i` uses `0x1000 + i*8`: 16-bit extensible class ID, instance number,
 1. **Hardware Reset Vector:** On reset release, every core fetches word `0` of its private LRAM. If word `0 == 0`, the core enters `S_HALT`; otherwise `IP <= lram[0]` and execution begins.
 2. **Three FPGA Boot Modes** (configurable in `soc/*.toml` or `mayn_cfg --boot`):
    - **`uart`:** Empty BRAM; host streams `.bin` packets (`'M','Y', core_id, len_lo, len_hi, words...`) over USB-UART to `mayn_uart_boot.sv`, which holds `soc_rst_n` low during load and releases reset automatically.
-   - **`standalone` (default):** Pre-bakes `build/boot_sd*.hex` (Stage-1 SD/UART bootloader) into Core 0's BRAM and `build/worker*.hex` into worker cores via `$readmemh`. Boots immediately on power-on with zero host PC, probes MicroSD (`Tile 0x400`), and still accepts live UART hot-reloads.
-   - **`image`:** Pre-bakes `build/mayncos*.hex` + `build/worker*.hex` directly into BRAM for 0-ms instant-boot MAYN-C-OS on power-on.
+   - **`standalone`:** Preloads a boot image into Core 0 BRAM via `$readmemh`, while retaining live UART hot-reload support.
+   - **`image`:** Preloads complete per-core application or OS images for immediate execution after reset.
 3. **Dynamic Core Boot & Hardware IPI:** Any running core can map Tile `0x380`, select core block `0x0100 + k*0x20`, assert `CORE_RST = 1`, upload a binary into core `k`'s fast local LRAM, configure interrupts, release reset, and deliver an IPI.
 
 ---

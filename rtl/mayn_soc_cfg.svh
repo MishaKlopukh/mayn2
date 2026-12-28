@@ -18,7 +18,7 @@
 `define MAYN_CFG_FB_COLOR_BITS  24
 `define MAYN_CFG_HAS_PS2        1'b1
 `define MAYN_CFG_HAS_SD         1'b1
-`define MAYN_CFG_BOOT_HEX       "build/boot_sd64.hex"
+`define MAYN_CFG_BOOT_HEX       "build/boot64.hex"
 `define MAYN_CFG_WORKER_HEX     "build/worker64.hex"
 `define MAYN_CFG_CLK_HZ         110_000_000
 

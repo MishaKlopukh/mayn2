@@ -73,7 +73,7 @@ typedef struct {
     int     shram_words;
     int     mul_mode;      /* 0=none, 1=comb, 2=pipe */
     int     fpu_half_clk;  /* 1=independent /2 CDC clock domain */
-    int     boot_mode;     /* 0=uart, 1=standalone (Stage-1 SD ROM), 2=image (baked MAYN-C-OS) */
+    int     boot_mode;     /* 0=uart, 1=standalone boot image, 2=complete image */
     int     fb_bpp;        /* 8=RGB332 (48KB), 16=RGB565 (96KB), 24=RGB888 (144KB) */
     ModSpec mods[MAX_MODS];
     int     n_mods;
@@ -811,10 +811,10 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
     const char *boot_hex = "";
     const char *work_hex = "";
     if (c->boot_mode == 1) {
-        boot_hex = (c->xlen == 64) ? "build/boot_sd64.hex" : "build/boot_sd32.hex";
+        boot_hex = (c->xlen == 64) ? "build/boot64.hex" : "build/boot32.hex";
         work_hex = (c->xlen == 64) ? "build/worker64.hex"  : "build/worker32.hex";
     } else if (c->boot_mode == 2) {
-        boot_hex = (c->xlen == 64) ? "build/mayncos64.hex" : "build/mayncos32.hex";
+        boot_hex = (c->xlen == 64) ? "build/image64.hex" : "build/image32.hex";
         work_hex = (c->xlen == 64) ? "build/worker64.hex"  : "build/worker32.hex";
     }
     fprintf(f, "`define MAYN_CFG_HAS_FB         1'b%d\n", (get_mod_count(c, "hdmi") > 0 || get_mod_count(c, "vga") > 0) ? 1 : 0);
