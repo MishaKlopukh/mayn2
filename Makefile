@@ -11,6 +11,7 @@ endif
 
 EMU_SRCS = emu/mayn_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c
 SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_blk.c emu/mod_dma.c emu/mod_div.c emu/mod_fpu.c emu/mod_input.c emu/mod_fb.c
+EMU_HDRS = $(wildcard emu/*.h)
 
 BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg $(BUILD)/bin2hex
 
@@ -21,16 +22,16 @@ all: $(BINS)
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/mayn_emu: $(EMU_SRCS) | $(BUILD)
+$(BUILD)/mayn_emu: $(EMU_SRCS) $(EMU_HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -DMAYN_BITS=64 $(EMU_SRCS) -o $@
 
-$(BUILD)/mayn32_emu: $(EMU_SRCS) | $(BUILD)
+$(BUILD)/mayn32_emu: $(EMU_SRCS) $(EMU_HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -DMAYN_BITS=32 $(EMU_SRCS) -o $@
 
-$(BUILD)/mayn_soc_emu: $(SOC_SRCS) | $(BUILD)
+$(BUILD)/mayn_soc_emu: $(SOC_SRCS) $(EMU_HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -DMAYN_BITS=64 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
 
-$(BUILD)/mayn32_soc_emu: $(SOC_SRCS) | $(BUILD)
+$(BUILD)/mayn32_soc_emu: $(SOC_SRCS) $(EMU_HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -DMAYN_BITS=32 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
 
 $(BUILD)/mayn_asm: tools/mayn_asm.c | $(BUILD)
@@ -105,6 +106,11 @@ test: all test-addressing
 	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/05.bin | grep '^P$$'
 	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x80000 -o $(BUILD)/05_32.bin examples/05_provision_muxer.masm
 	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/05_32.bin | grep '^P$$'
+	@echo "--- 10_compact_portal (64b & 32b) ---"
+	$(BUILD)/mayn_as -o $(BUILD)/10.bin examples/10_compact_portal.masm
+	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/10.bin | grep '^P$$'
+	$(BUILD)/mayn_as -32 -o $(BUILD)/10_32.bin examples/10_compact_portal.masm
+	$(BUILD)/mayn32_soc_emu -n 1 $(BUILD)/10_32.bin | grep '^P$$'
 
 FORTH64_SRCS = forth/pre.fth forth/arch64.fth forth/prims.fth forth/core.fth
 FORTH32_SRCS = forth/pre.fth forth/arch32.fth forth/prims.fth forth/core.fth
@@ -171,7 +177,7 @@ test-rtl: all forth rtl
 	@echo "--- RTL Sim: MAYN-Forth on Silicon! ---"
 	@printf ': SQUARE DUP * ;\n6 SQUARE . CR\n-42 . CR\nBYE\n' | cat $(FORTH32_SRCS) - | $(BUILD)/mayn32_rtl $(BUILD)/forth32.bin
 
-MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv
+MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_portals.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv
 
 rtl-mp: | $(BUILD)
 	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 --Mdir $(BUILD)/verilator_mp32 \

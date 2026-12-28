@@ -214,10 +214,15 @@ module mayn_mp_soc #(
             wire tmr_sel  = d_local && (dmem_addr[c] >= XLEN'(32)) && (dmem_addr[c] <= XLEN'(47));
             wire uart_sel = d_local && (dmem_addr[c] >= XLEN'(48)) && (dmem_addr[c] <= XLEN'(55));
             wire intc_sel = d_local && (dmem_addr[c] >= XLEN'(56)) && (dmem_addr[c] <= XLEN'(63));
+            wire portal_range = d_local && (dmem_addr[c] >= XLEN'(12'hE00)) &&
+                                (dmem_addr[c] <= XLEN'(12'hEFF));
+            wire portal_cfg_sel = mux_sel && (dmem_addr[c][2:0] >= 3'h6);
             assign core_reti_req = intc_sel && dmem_we[c] && (dmem_addr[c][2:0] == 3'h6) && (dmem_wdata[c] != '0);
-            wire ram_sel  = d_local && !mux_sel && !alu_sel && !tmr_sel && !uart_sel && !intc_sel;
 
-            logic [XLEN-1:0] mux_rdata, alu_rdata;
+            logic [XLEN-1:0] mux_rdata, portal_cfg_rdata, alu_rdata;
+            logic portal_valid;
+            logic [11:0] portal_tile;
+            logic [15:0] portal_offset;
 
             mayn_muxer #(
                 .XLEN       (XLEN),
@@ -226,7 +231,7 @@ module mayn_mp_soc #(
             ) u_mux (
                 .clk       (clk),
                 .rst_n     (core_rst_n),
-                .we        (mux_sel && dmem_we[c]),
+                .we        (mux_sel && !portal_cfg_sel && dmem_we[c]),
                 .offset    (dmem_addr[c][2:0]),
                 .wdata     (dmem_wdata[c][15:0]),
                 .rdata     (mux_rdata),
@@ -234,6 +239,22 @@ module mayn_mp_soc #(
                 .win_base  (win_base[c]),
                 .win_valid (win_valid[c])
             );
+
+            mayn_portals #(.XLEN(XLEN)) u_portals (
+                .clk           (clk),
+                .rst_n         (core_rst_n),
+                .cfg_we        (portal_cfg_sel && dmem_we[c]),
+                .cfg_sel       (dmem_addr[c][0]),
+                .cfg_wdata     (dmem_wdata[c]),
+                .cfg_rdata     (portal_cfg_rdata),
+                .access_addr   (dmem_addr[c][7:0]),
+                .access_valid  (portal_valid),
+                .access_tile   (portal_tile),
+                .access_offset (portal_offset)
+            );
+            wire portal_sel = portal_range && portal_valid;
+            wire ram_sel = d_local && !mux_sel && !alu_sel && !tmr_sel &&
+                           !uart_sel && !intc_sel && !portal_sel;
 
             logic alu_ready;
             mayn_alu #(
@@ -395,7 +416,7 @@ module mayn_mp_soc #(
             end
 
             // Remote window decoding
-            wire d_remote = dmem_valid[c] && (dmem_addr[c] >= WIN_SIZE);
+            wire d_remote = dmem_valid[c] && ((dmem_addr[c] >= WIN_SIZE) || portal_sel);
             wire i_remote = imem_valid[c] && (imem_addr[c] >= WIN_SIZE);
 
             /* verilator lint_off UNUSEDSIGNAL */
@@ -403,11 +424,13 @@ module mayn_mp_soc #(
             /* verilator lint_on UNUSEDSIGNAL */
             wire [2:0]          r_win  = r_addr[WIN_BITS+2:WIN_BITS] - 3'd1;
 
-            assign rem_req[c]     = (d_remote || i_remote) && win_valid[c][r_win];
+            assign rem_req[c]     = portal_sel ? portal_valid :
+                                    ((d_remote || i_remote) && win_valid[c][r_win]);
             assign rem_is_dmem[c] = d_remote;
             assign rem_we[c]      = d_remote ? dmem_we[c] : 1'b0;
-            assign rem_tile[c]    = win_tile[c][r_win];
-            assign rem_offset[c]  = win_base[c][r_win] + r_addr[15:0];
+            assign rem_tile[c]    = portal_sel ? portal_tile : win_tile[c][r_win];
+            assign rem_offset[c]  = portal_sel ? portal_offset :
+                                    (win_base[c][r_win] + r_addr[15:0]);
             assign rem_wdata[c]   = dmem_wdata[c];
 
             // Instruction read mux
@@ -430,7 +453,7 @@ module mayn_mp_soc #(
                 dmem_rdata[c] = '0;
                 if (d_local) begin
                     if (mux_sel) begin
-                        dmem_rdata[c] = mux_rdata;
+                        dmem_rdata[c] = portal_cfg_sel ? portal_cfg_rdata : mux_rdata;
                     end else if (alu_sel) begin
                         dmem_rdata[c] = alu_rdata;
                         dmem_ready[c] = alu_ready;
@@ -453,6 +476,9 @@ module mayn_mp_soc #(
                             3'h7: dmem_rdata[c] = int_fault_addr;
                             default: dmem_rdata[c] = '0;
                         endcase
+                    end else if (portal_sel) begin
+                        dmem_rdata[c] = rem_rdata_c[c];
+                        dmem_ready[c] = rem_is_dmem[c] && rem_ready_c[c];
                     end else begin
                         dmem_rdata[c] = lram_dq;
                         dmem_ready[c] = dmem_we[c] ? 1'b1 : lram_dhit;
@@ -848,6 +874,8 @@ module mayn_mp_soc #(
                 16'h0004: sys_rdata = XLEN'(8);
                 16'h0005: sys_rdata = WIN_SIZE;
                 16'h0006: sys_rdata = XLEN'(SHRAM_WORDS);
+                16'h0007: sys_rdata = XLEN'(8);  // compact portal count
+                16'h0008: sys_rdata = XLEN'(32); // words per portal
                 default: sys_rdata = '0;
             endcase
         end else if (sys_core_sel && int'(sys_core_num) < N_CORES) begin

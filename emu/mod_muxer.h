@@ -4,6 +4,9 @@
 #include "mayn_types.h"
 
 #define MUXER_WINDOWS 8
+#define COMPACT_PORTALS 8
+#define PORTAL_BASE_ADDR 0xE00
+#define PORTAL_WORDS 32
 
 typedef struct {
     mayn_word_t tile;
@@ -14,6 +17,8 @@ typedef struct {
 typedef struct {
     mayn_word_t idx;
     muxer_win_t win[MUXER_WINDOWS];
+    mayn_word_t portal_idx;
+    muxer_win_t portal[COMPACT_PORTALS];
 } mod_muxer_t;
 
 void mod_muxer_init(mod_muxer_t *m);

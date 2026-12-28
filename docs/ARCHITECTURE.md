@@ -78,16 +78,34 @@ Each core has a private 64K-word local window (`0x0000..0xFFFF`). Addresses `0x0
 | Address | Module | Registers |
 |---|---|---|
 | `0x0000..0x0007` | Core Regs | `IP`, `RP`, `SP`, `FP`, `RA`, `RB`, `RC`, `SW` |
-| `0x0008..0x000F` | **Muxer** | `0x08`: `MUX_IDX` (0..7), `0x09`: `MUX_TILE` (12-bit tile ID), `0x0A`: `MUX_OFFSET` (base offset in tile), `0x0B`: `MUX_CTRL` (bit 0 = enable), `0x0C`: `CORE_ID` (R), `0x0D`: `CORE_COUNT` (R) |
+| `0x0008..0x000F` | **Muxer + Portals** | `0x08`: `MUX_IDX`, `0x09`: `MUX_TILE`, `0x0A`: `MUX_OFFSET`, `0x0B`: `MUX_CTRL`, `0x0C`: `CORE_ID`, `0x0D`: `CORE_COUNT`, `0x0E`: `PORTAL_IDX`, `0x0F`: packed `PORTAL_CFG`. |
 | `0x0010..0x001F` | **Local ALU** | `0x10`: `ALU_A`, `0x11`: `ALU_B`, `0x12`: `ALU_STATUS`, `0x14`: `ADD`, `0x15`: `SUB`, `0x16`: `MUL`, `0x17`: `AND`, `0x18`: `OR`, `0x19`: `XOR`, `0x1A`: `SHL`, `0x1B`: `SHR`, `0x1C`: `ASR`, `0x1D`: `EQ`, `0x1E`: `LT` (signed), `0x1F`: `LTU` (unsigned) |
 | `0x0020..0x002F` | **Timer** | `0x20`: `TIMER_CYCLES` (R), `0x21`: `TIMER_WAKE` (W), `0x22`: `TIMER_WAIT` (R: stalls core until `cycles >= wake`) |
 | `0x0030..0x0037` | **Local UART** | `0x30`: `UART_TX` (W), `0x31`: `UART_RX` (R), `0x32`: `UART_STATUS` (R: bit 0 = TX ready) |
 | `0x0038..0x003F` | **INTC** | `0x38`: `INT_VEC` (R/W), `0x39`: `INT_ENABLE` (R/W), `0x3A`: `INT_PEND` (R; W1C clears bits), `0x3B`: `INT_PERIOD` (R/W: periodic timer IRQ bit 0), `0x3C`: `INT_SW_TRIG` (W: ORs into `INT_PEND`), `0x3D`: `INT_SAVED_IP` (R), `0x3E`: `INT_RETI` (W: clears `in_irq`; if non-zero, atomically sets `IP = val` without clobbering `RP`!), `0x3F`: `INT_FAULT_VEC` (W: hardware bus/window fault trap vector) / `INT_FAULT_ADDR` (R: faulting address) |
-| `0x0040..0xFFFF` | **Local RAM** | Private dual-port BRAM (size configurable via `LOCAL_WORDS`). Word `0` holds the boot entry vector. |
+| `0x0040..0x0DFF` | **Low Local RAM** | 3,520 directly SWI-addressable private words on MAYN32. |
+| `0x0E00..0x0EFF` | **Compact Portals** | Eight configurable 32-word remote-tile apertures; data accesses use ordinary one-word MAYN32 SWIs. Instruction fetches still see LRAM. |
+| `0x0F00..0xFFFF` | **Local RAM** | Remaining private dual-port BRAM, including the conventional high stack. Word `0` holds the boot entry vector. |
 
 ---
 
 ## 4. Programmable Muxer & Virtual Segmentation
+
+### Compact portals
+
+Compact portals handle register-sized resources without spending a 512Kw/1Mw
+window or a core register on a high-address base. `PORTAL_IDX` selects one of
+eight slots. `PORTAL_CFG` packs `valid` in bit 31, a 12-bit tile ID in bits
+27:16, and a 16-bit tile base in bits 15:0. Portal `p` is visible at
+`0xE00 + p*0x20 .. +0x1F`.
+
+Reset descriptors suggest portal 0 Shared RAM scratch, 1 Mailbox 0, 2 shared
+UART, 3 System Control, 4 DMA, 5 Divider 0, 6 FPU 0, and 7 Input, but reset
+leaves every portal disabled for compatibility with existing LRAM data. Software
+enables or replaces the bindings explicitly.
+System Control reports portal count and aperture size at offsets `0x0007` and
+`0x0008`. Portal data overlays only data space, so the same LRAM addresses
+remain executable and the reservation costs no instruction capacity.
 
 Addresses `>= WIN_SIZE` are decoded through the core's **8 Muxer Windows** (`win = addr[WIN_BITS+2:WIN_BITS] - 1`, where `WIN_BITS = 20` / `1Mw` on **MAYN64** and `WIN_BITS = 19` / `512Kw` on **MAYN32**; overrideable with `-w` in the emulator and discoverable at System Control offset `0x0005`):
 

@@ -6,6 +6,11 @@
 .const MUX_TILE   MUX_BASE + 1
 .const MUX_OFFSET MUX_BASE + 2
 .const MUX_CTRL   MUX_BASE + 3
+.const PORTAL_IDX MUX_BASE + 6
+.const PORTAL_CFG MUX_BASE + 7
+.const PORTAL_BASE 0xE00
+.const PORTAL_WORDS 32
+.const PORTAL_COUNT 8
 
 // Shared System Control (Tile 0x380)
 .const TILE_SYSCTRL       0x380
@@ -16,6 +21,8 @@
 .const SYS_WINDOW_COUNT   0x0004
 .const SYS_WINDOW_SIZE    0x0005
 .const SYS_SHRAM_WORDS    0x0006
+.const SYS_PORTAL_COUNT   0x0007
+.const SYS_PORTAL_WORDS   0x0008
 .const SYS_CORE_BASE      0x0100
 .const SYS_CORE_STRIDE    0x0020
 .const SYS_RESOURCE_BASE  0x1000

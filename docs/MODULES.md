@@ -8,7 +8,7 @@ All MAYN modules expose a uniform word-addressed `req`/`we`/`offset`/`wdata`/`rd
 
 ## Per-Core Local Modules (`0x0008..0x003F`)
 
-- **Muxer (`0x0008..0x000F`):** `MUX_IDX` (`0x08`), `MUX_TILE` (`0x09`), `MUX_OFFSET` (`0x0A`), `MUX_CTRL` (`0x0B`), `CORE_ID` (`0x0C`), `CORE_COUNT` (`0x0D`).
+- **Muxer + Compact Portals (`0x0008..0x000F`):** window registers through `0x0B`, `CORE_ID`/`CORE_COUNT` at `0x0C/0x0D`, and `PORTAL_IDX`/packed `PORTAL_CFG` at `0x0E/0x0F`. Eight 32-word portals occupy data addresses `0xE00..0xEFF`.
 - **Local Zero-Hop ALU (`0x0010..0x001F`):** `OP_A` (`0x00`), `OP_B` (`0x01`), `STATUS` (`0x02`), `ADD` (`0x04`), `SUB` (`0x05`), `MUL` (`0x06`, configurable `comb`/`pipe`/`none` in RTL), `AND` (`0x07`), `OR` (`0x08`), `XOR` (`0x09`), `SHL` (`0x0A`), `SHR` (`0x0B`), `ASR` (`0x0C`), `EQ` (`0x0D`), `LT` (`0x0E`), `LTU` (`0x0F`).
 - **Timer (`0x0020..0x002F`):** `CYCLES` (`0x00`), `WAKE_AT` (`0x01`), `WAIT` (`0x02`, stalls until `CYCLES >= WAKE_AT`).
 - **Local UART (`0x0030..0x0037`):** `TX_DATA` (`0x00`), `RX_DATA` (`0x01`), `STATUS` (`0x02`).

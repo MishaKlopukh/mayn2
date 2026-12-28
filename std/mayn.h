@@ -12,6 +12,11 @@
 #define MMIO_MUX_CTRL     0x000B
 #define MMIO_CORE_ID      0x000C
 #define MMIO_CORE_COUNT   0x000D
+#define MMIO_PORTAL_IDX   0x000E
+#define MMIO_PORTAL_CFG   0x000F
+#define PORTAL_BASE       0x0E00
+#define PORTAL_WORDS      32
+#define PORTAL_COUNT      8
 
 #define MMIO_TIMER_CYCLES 0x0020
 #define MMIO_TIMER_WAKE   0x0021
@@ -50,6 +55,15 @@
 #define SHRAM_LOCK        (SHRAM_BASE + 0xFFFF)
 
 static int win_addr(int w) { return (w + 1) * WIN_SIZE; }
+static int portal_addr(int p, int x) { return PORTAL_BASE + p * PORTAL_WORDS + x; }
+static void portal_map(int p, int tile, int base) {
+    poke(MMIO_PORTAL_IDX, p);
+    poke(MMIO_PORTAL_CFG, (int)0x80000000 | ((tile & 0xFFF) << 16) | (base & 0xFFFF));
+}
+static void portal_unmap(int p) {
+    poke(MMIO_PORTAL_IDX, p);
+    poke(MMIO_PORTAL_CFG, 0);
+}
 
 /* Shared System Control tile (0x380) */
 #define SYS_MAGIC          0x0000
@@ -59,6 +73,8 @@ static int win_addr(int w) { return (w + 1) * WIN_SIZE; }
 #define SYS_WINDOW_COUNT   0x0004
 #define SYS_WINDOW_SIZE    0x0005
 #define SYS_SHRAM_WORDS    0x0006
+#define SYS_PORTAL_COUNT   0x0007
+#define SYS_PORTAL_WORDS   0x0008
 #define SYS_CORE_BASE      0x0100
 #define SYS_CORE_STRIDE    0x0020
 #define SYS_RESOURCE_BASE  0x1000

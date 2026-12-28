@@ -75,22 +75,8 @@ typedef struct {
     uint32_t      n_xalus;
     mod_input_t   input;
     mod_fb_t      fb;
-    const char   *save_img_path;
     mayn_word_t   win_size;
 } soc_t;
-
-static void save_core_image(soc_t *soc, uint32_t core_id, mayn_word_t words) {
-    if (!soc->save_img_path) return;
-    core_tile_t *t = &soc->tiles[core_id];
-    if (words > t->local_cells) words = t->local_cells;
-    FILE *f = fopen(soc->save_img_path, "wb");
-    if (!f) { perror(soc->save_img_path); return; }
-    for (mayn_word_t i = 0; i < words; i++) {
-        mayn_word_t be = mayn_bswap(t->local_ram[i]);
-        fwrite(&be, sizeof(mayn_word_t), 1, f);
-    }
-    fclose(f);
-}
 
 static uint32_t resource_count(const soc_t *soc) {
     return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
@@ -150,6 +136,8 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
                 case 4: *val = MUXER_WINDOWS; return BUS_OK;
                 case 5: *val = soc->win_size; return BUS_OK;
                 case 6: *val = soc->shared_sram.cells; return BUS_OK;
+                case 7: *val = COMPACT_PORTALS; return BUS_OK;
+                case 8: *val = PORTAL_WORDS; return BUS_OK;
                 default: *val = 0; return BUS_OK;
             }
         }
@@ -333,6 +321,12 @@ static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, 
                 default: *val = 0; return BUS_OK;
             }
         }
+        if (addr >= PORTAL_BASE_ADDR && addr < PORTAL_BASE_ADDR + COMPACT_PORTALS * PORTAL_WORDS) {
+            mayn_word_t p = (addr - PORTAL_BASE_ADDR) / PORTAL_WORDS;
+            if (t->muxer.portal[p].ctrl & 1)
+                return route_tile_read(soc, t->muxer.portal[p].tile,
+                                       t->muxer.portal[p].base + ((addr - PORTAL_BASE_ADDR) % PORTAL_WORDS), val);
+        }
         if (addr < t->local_cells) {
             *val = t->local_ram[addr];
             return BUS_OK;
@@ -357,7 +351,6 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
     core_tile_t *t = &soc->tiles[core_id];
 
     if (addr < soc->win_size) {
-        if (addr == 0x000E) { save_core_image(soc, core_id, val); return BUS_OK; }
         if (addr >= 0x0008 && addr <= 0x000F) return mod_muxer_write(&t->muxer, addr - 0x0008, val);
         if (addr >= 0x0010 && addr <= 0x001F) return mod_alu_write(&t->alu, addr - 0x0010, val);
         if (addr >= 0x0020 && addr <= 0x002F) return mod_timer_write(&t->timer, addr - 0x0020, val);
@@ -376,6 +369,12 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
                 case 7: t->intc.fault_vec = val; return BUS_OK;
                 default: return BUS_OK;
             }
+        }
+        if (addr >= PORTAL_BASE_ADDR && addr < PORTAL_BASE_ADDR + COMPACT_PORTALS * PORTAL_WORDS) {
+            mayn_word_t p = (addr - PORTAL_BASE_ADDR) / PORTAL_WORDS;
+            if (t->muxer.portal[p].ctrl & 1)
+                return route_tile_write(soc, t->muxer.portal[p].tile,
+                                        t->muxer.portal[p].base + ((addr - PORTAL_BASE_ADDR) % PORTAL_WORDS), val);
         }
         if (addr < t->local_cells) {
             t->local_ram[addr] = val;
@@ -420,7 +419,6 @@ static void usage(const char *prog) {
             "  -w <win_size>     Muxer window size in words (default 65536)\n"
             "  -c <id>:<file>    Load binary into specific core\n"
             "  -B <disk.img>     Attach persistent block device (tile 0x400)\n"
-            "  -I <save.img>     Output path for SYS_SAVE_IMG (0x000E)\n"
             "  -G                Open live SDL2 display window (tile 0x800/0x900)\n"
             "  --fb-out <f.ppm>  Save rendered framebuffer to PPM on exit\n"
             "  --max-cycles <N>  Stop after N ticks (0 = unlimited)\n"
@@ -453,7 +451,6 @@ int main(int argc, char **argv) {
     const char *default_bin = NULL;
     const char *core_bins[MAX_CORES] = {0};
     const char *blk_paths[MAX_COMP_TILES] = {0};
-    const char *save_img_path = NULL;
     const char *fb_out_path = NULL;
 
     for (int i = 1; i < argc; i++) {
@@ -486,7 +483,6 @@ int main(int argc, char **argv) {
             if (n_blks < MAX_COMP_TILES) blk_paths[n_blks++] = argv[++i];
             else i++;
         }
-        else if (strcmp(argv[i], "-I") == 0 && i + 1 < argc) save_img_path = argv[++i];
         else if (strcmp(argv[i], "-G") == 0) gui = 1;
         else if (strcmp(argv[i], "--fb-out") == 0 && i + 1 < argc) fb_out_path = argv[++i];
         else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
@@ -516,7 +512,6 @@ int main(int argc, char **argv) {
     if (n_uarts > MAX_COMP_TILES) n_uarts = MAX_COMP_TILES;
     soc->n_uarts = n_uarts;
     soc->win_size = win_size;
-    soc->save_img_path = save_img_path;
     if (n_blks == 0) n_blks = 1;
     soc->n_blks = n_blks;
     for (uint32_t i = 0; i < n_blks; i++) mod_blk_init(&soc->blks[i], blk_paths[i]);
@@ -559,6 +554,17 @@ int main(int argc, char **argv) {
             t->muxer.win[1].tile = TILE_MAILBOX_BASE;
             t->muxer.win[1].base = 0;
             t->muxer.win[1].ctrl = 1;
+        }
+        /* Compact portals: SHRAM, mailbox, UART, system control, DMA,
+         * divider, FPU, and input.  Software may rebind every entry. */
+        const mayn_word_t portal_tiles[COMPACT_PORTALS] = {
+            TILE_SHARED_SRAM, TILE_MAILBOX_BASE, TILE_SHARED_UART,
+            TILE_CORE_CTRL_BASE, TILE_DMA, TILE_DIV_BASE, TILE_FPU_BASE, TILE_INPUT
+        };
+        for (int p = 0; p < COMPACT_PORTALS; p++) {
+            t->muxer.portal[p].tile = portal_tiles[p];
+            t->muxer.portal[p].base = 0;
+            t->muxer.portal[p].ctrl = 0;
         }
 
         const char *bin = core_bins[i] ? core_bins[i] : default_bin;

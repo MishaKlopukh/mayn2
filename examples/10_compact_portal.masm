@@ -1,0 +1,14 @@
+// Compact portal smoke test: bind portal 5 to divider 0, then divide 1000/23.
+.org 0
+.word main
+.include "../std/soc.masm"
+.org 0x40
+main:
+    5 ~> PORTAL_IDX
+    0x86000000 ~> PORTAL_CFG   // valid | tile 0x600 | base 0
+    1000 ~> PORTAL_BASE + 5 * PORTAL_WORDS + 0
+    23   ~> PORTAL_BASE + 5 * PORTAL_WORDS + 1
+    #PORTAL_BASE + 5 * PORTAL_WORDS + 4 ~> RA
+    PUTC 'P'
+    PUTC '\n'
+    HALT
