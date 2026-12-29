@@ -25,6 +25,7 @@ module mayn_mp_soc #(
     parameter int FB_COLOR_BITS  = 8,
     parameter bit HAS_PS2        = 1'b1,
     parameter bit HAS_SD         = 1'b1,
+    parameter bit SIM_BLK        = 1'b0,
     parameter     BOOT_HEX       = "",
     parameter     WORKER_HEX     = ""
 ) (
@@ -56,6 +57,13 @@ module mayn_mp_soc #(
     output logic            sd_mosi,
     input  logic            sd_miso,
     output logic            sd_cs_n,
+
+    // Simulation Block Device Interface (Tile 0x400 when SIM_BLK=1)
+    output logic            blk_req,
+    output logic            blk_we,
+    output logic [9:0]      blk_offset,
+    output logic [XLEN-1:0] blk_wdata,
+    input  logic [XLEN-1:0] blk_rdata,
 
     // External per-core RAM loader port (active while !rst_n)
     input  logic            load_we,
@@ -760,7 +768,27 @@ module mayn_mp_soc #(
     logic            sd_ready, fb_ready, ps2_ready;
 
     generate
-        if (HAS_SD) begin : gen_sd
+        if (SIM_BLK) begin : gen_sim_blk
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire _unused_sd_miso = sd_miso;
+            /* verilator lint_on UNUSEDSIGNAL */
+            assign blk_req    = sd_gnt_v;
+            assign blk_we     = rem_we[sd_gnt_id];
+            assign blk_offset = rem_offset[sd_gnt_id][9:0];
+            assign blk_wdata  = rem_wdata[sd_gnt_id];
+            assign sd_rdata   = blk_rdata;
+            assign sd_ready   = 1'b1;
+            assign sd_sclk    = 1'b0;
+            assign sd_mosi    = 1'b1;
+            assign sd_cs_n    = 1'b1;
+        end else if (HAS_SD) begin : gen_sd
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire _unused_blk_rdata = &{1'b0, blk_rdata};
+            /* verilator lint_on UNUSEDSIGNAL */
+            assign blk_req    = 1'b0;
+            assign blk_we     = 1'b0;
+            assign blk_offset = '0;
+            assign blk_wdata  = '0;
             mayn_spi_sd #(.XLEN(XLEN)) u_sd (
                 .clk     (clk),
                 .rst_n   (rst_n),
@@ -776,6 +804,13 @@ module mayn_mp_soc #(
                 .sd_cs_n (sd_cs_n)
             );
         end else begin : gen_no_sd
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire _unused_blk_rdata = &{1'b0, blk_rdata};
+            /* verilator lint_on UNUSEDSIGNAL */
+            assign blk_req    = 1'b0;
+            assign blk_we     = 1'b0;
+            assign blk_offset = '0;
+            assign blk_wdata  = '0;
             assign sd_rdata = '0;
             assign sd_ready = 1'b1;
             assign sd_sclk  = 1'b0;

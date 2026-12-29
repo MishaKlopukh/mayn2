@@ -144,10 +144,10 @@ test-rtl: all rtl
 MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_portals.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv
 
 rtl-mp: | $(BUILD)
-	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 --Mdir $(BUILD)/verilator_mp32 \
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 -GSIM_BLK=1 -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp32 \
 		-CFLAGS "-DMAYN_XLEN=32" --top-module mayn_mp_soc \
 		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn32_mp_rtl
-	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 --Mdir $(BUILD)/verilator_mp64 \
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 -GSIM_BLK=1 -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp64 \
 		-CFLAGS "-DMAYN_XLEN=64" --top-module mayn_mp_soc \
 		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn64_mp_rtl
 
