@@ -87,7 +87,7 @@ bram_kb      = 200
 bram_gran_kb = 4
 base_mhz_32  = 145
 base_mhz_64  = 118
-defaults     = "vga=1,ps2=1,sd-spi=1,ddr3=1"
+defaults     = "vga=1,ps2=1,sd-spi=1,ddr3=1,eth-mac=1"
 notes        = "256MB DDR3 + Ethernet; video/SD/PS2 via PMODs"
 
 [[board]]
@@ -101,7 +101,7 @@ bram_kb      = 540
 bram_gran_kb = 4
 base_mhz_32  = 145
 base_mhz_64  = 118
-defaults     = "vga=1,usb-hid=1,sd-spi=1,ddr3=1,audio=1"
+defaults     = "vga=1,usb-hid=1,sd-spi=1,ddr3=1,audio=1,eth-mac=1"
 notes        = "256MB DDR3 + Ethernet + big XC7A100T fabric; video/SD via PMODs"
 
 [[board]]
@@ -115,7 +115,7 @@ bram_kb      = 540
 bram_gran_kb = 4
 base_mhz_32  = 145
 base_mhz_64  = 118
-defaults     = "vga=1,ps2=1,sd-spi=1,ddr3=1,audio=1"
+defaults     = "vga=1,ps2=1,sd-spi=1,ddr3=1,audio=1,eth-mac=1"
 notes        = "128MB DDR2 + on-board VGA, USB-HID(PS/2), MicroSD, Audio, Ethernet"
 
 # ============================================================================
@@ -371,6 +371,20 @@ ff64         = 110
 ecp5_bram_kb = 2
 xc7_bram_kb  = 4
 
+[[module]]
+id           = "eth-mac"
+desc         = "Ethernet MAC + TX/RX FIFOs"
+category     = "io"
+tile_base    = 0xC00
+ecp5_lut32   = 1800
+ecp5_lut64   = 1800
+xc7_lut32    = 1100
+xc7_lut64    = 1100
+ff32         = 900
+ff64         = 900
+ecp5_bram_kb = 8
+xc7_bram_kb  = 8
+
 # ============================================================================
 # Planned / Future Accelerator Tiles
 # ============================================================================
@@ -432,20 +446,6 @@ xc7_lut32  = 220
 xc7_lut64  = 220
 ff32       = 180
 ff64       = 180
-
-[[module]]
-id           = "eth-mac"
-desc         = "Ethernet MAC + TX/RX FIFOs"
-category     = "accel"
-tile_base    = 0xC00
-ecp5_lut32   = 1800
-ecp5_lut64   = 1800
-xc7_lut32    = 1100
-xc7_lut64    = 1100
-ff32         = 900
-ff64         = 900
-ecp5_bram_kb = 8
-xc7_bram_kb  = 8
 
 [[module]]
 id           = "aes-sha"

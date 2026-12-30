@@ -29,10 +29,10 @@ $(BUILD)/mayn32_emu: $(EMU_SRCS) $(EMU_HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -DMAYN_BITS=32 $(EMU_SRCS) -o $@
 
 $(BUILD)/mayn_soc_emu: $(SOC_SRCS) $(EMU_HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -DMAYN_BITS=64 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
+	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -pthread -DMAYN_BITS=64 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
 
 $(BUILD)/mayn32_soc_emu: $(SOC_SRCS) $(EMU_HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -DMAYN_BITS=32 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
+	$(CC) $(CFLAGS) $(SOC_SDL_FLAGS) -pthread -DMAYN_BITS=32 $(SOC_SRCS) $(SOC_SDL_LIBS) -o $@
 
 $(BUILD)/mayn_asm: tools/mayn_asm.c | $(BUILD)
 	$(CC) $(CFLAGS) $< -o $@
@@ -110,9 +110,11 @@ test: all test-addressing test-constant-memory
 	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/04_c0.bin examples/04_multicore_core0.masm
 	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/04_c1.bin examples/04_multicore_core1.masm
 	$(BUILD)/mayn_soc_emu -n 2 -c 0:$(BUILD)/04_c0.bin -c 1:$(BUILD)/04_c1.bin | grep '^M$$'
+	$(BUILD)/mayn_soc_emu -j 2 -n 2 -c 0:$(BUILD)/04_c0.bin -c 1:$(BUILD)/04_c1.bin | grep '^M$$'
 	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/04_c0_32.bin examples/04_multicore_core0.masm
 	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/04_c1_32.bin examples/04_multicore_core1.masm
 	$(BUILD)/mayn32_soc_emu -n 2 -c 0:$(BUILD)/04_c0_32.bin -c 1:$(BUILD)/04_c1_32.bin | grep '^M$$'
+	$(BUILD)/mayn32_soc_emu -j 2 -n 2 -c 0:$(BUILD)/04_c0_32.bin -c 1:$(BUILD)/04_c1_32.bin | grep '^M$$'
 	@echo "--- 05_provision_muxer (64b & 32b) ---"
 	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/05.bin examples/05_provision_muxer.masm
 	$(BUILD)/mayn_soc_emu -n 1 $(BUILD)/05.bin | grep '^P$$'

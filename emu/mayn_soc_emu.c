@@ -13,9 +13,11 @@
 #include "mod_sram.h"
 #include "mod_timer.h"
 #include "mod_uart.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MAX_CORES     64
 #define MAX_MAILBOXES 16
@@ -61,30 +63,33 @@ typedef struct {
 } core_tile_t;
 
 typedef struct {
-    core_tile_t   tiles[MAX_CORES];
-    uint32_t      n_cores;
-    uint64_t      small_core_mask;
-    mod_sram_t    shared_sram;
-    mod_mailbox_t mailboxes[MAX_MAILBOXES];
-    uint32_t      n_mailboxes;
-    uint32_t      n_uarts;
-    mod_blk_t     blks[MAX_COMP_TILES];
-    uint32_t      n_blks;
-    mod_dma_t     dmas[MAX_COMP_TILES];
-    uint32_t      n_dmas;
-    mod_div_t     divs[MAX_COMP_TILES];
-    uint32_t      n_divs;
-    mod_fpu_t     fpus[MAX_COMP_TILES];
-    uint32_t      n_fpus;
-    mod_alu_t     xalus[MAX_COMP_TILES];
-    uint32_t      n_xalus;
-    mod_bitop_t   bitops[MAX_COMP_TILES];
-    uint32_t      n_bitops;
-    mod_input_t   input;
-    mod_fb_t      fb;
-    mod_eth_t     eth;
-    uint32_t      has_eth;
-    mayn_word_t   win_size;
+    core_tile_t     tiles[MAX_CORES];
+    uint32_t        n_cores;
+    uint32_t        n_threads;
+    uint64_t        small_core_mask;
+    pthread_mutex_t io_lock;
+    pthread_mutex_t mbox_locks[MAX_MAILBOXES];
+    mod_sram_t      shared_sram;
+    mod_mailbox_t   mailboxes[MAX_MAILBOXES];
+    uint32_t        n_mailboxes;
+    uint32_t        n_uarts;
+    mod_blk_t       blks[MAX_COMP_TILES];
+    uint32_t        n_blks;
+    mod_dma_t       dmas[MAX_COMP_TILES];
+    uint32_t        n_dmas;
+    mod_div_t       divs[MAX_COMP_TILES];
+    uint32_t        n_divs;
+    mod_fpu_t       fpus[MAX_COMP_TILES];
+    uint32_t        n_fpus;
+    mod_alu_t       xalus[MAX_COMP_TILES];
+    uint32_t        n_xalus;
+    mod_bitop_t     bitops[MAX_COMP_TILES];
+    uint32_t        n_bitops;
+    mod_input_t     input;
+    mod_fb_t        fb;
+    mod_eth_t       eth;
+    uint32_t        has_eth;
+    mayn_word_t     win_size;
 } soc_t;
 
 static uint32_t resource_count(const soc_t *soc) {
@@ -133,97 +138,97 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
         return mod_sram_read(&soc->shared_sram, offset, val);
     }
     if (tile >= TILE_MAILBOX_BASE && tile < TILE_MAILBOX_BASE + soc->n_mailboxes) {
-        return mod_mailbox_read(&soc->mailboxes[tile - TILE_MAILBOX_BASE], offset, val);
+        uint32_t idx = (uint32_t)(tile - TILE_MAILBOX_BASE);
+        if (soc->n_threads > 1) pthread_mutex_lock(&soc->mbox_locks[idx]);
+        bus_status_t st = mod_mailbox_read(&soc->mailboxes[idx], offset, val);
+        if (soc->n_threads > 1) pthread_mutex_unlock(&soc->mbox_locks[idx]);
+        return st;
     }
+    bus_status_t st = BUS_ERR;
+    if (soc->n_threads > 1) pthread_mutex_lock(&soc->io_lock);
     if (tile >= TILE_SHARED_UART && tile < TILE_SHARED_UART + soc->n_uarts) {
-        return mod_uart_read(offset, val);
-    }
-    if (tile == TILE_CORE_CTRL_BASE) {
+        st = mod_uart_read(offset, val);
+    } else if (tile == TILE_CORE_CTRL_BASE) {
+        st = BUS_OK;
         if (offset < 0x100) {
             switch (offset) {
-                case 0: *val = 0x4D535953u; return BUS_OK; /* "MSYS" */
-                case 1: *val = 1; return BUS_OK;
-                case 2: *val = soc->n_cores; return BUS_OK;
-                case 3: *val = resource_count(soc); return BUS_OK;
-                case 4: *val = MUXER_WINDOWS; return BUS_OK;
-                case 5: *val = soc->win_size; return BUS_OK;
-                case 6: *val = soc->shared_sram.cells; return BUS_OK;
-                case 7: *val = COMPACT_PORTALS; return BUS_OK;
-                case 8: *val = PORTAL_WORDS; return BUS_OK;
-                default: *val = 0; return BUS_OK;
+                case 0: *val = 0x4D535953u; break; /* "MSYS" */
+                case 1: *val = 1; break;
+                case 2: *val = soc->n_cores; break;
+                case 3: *val = resource_count(soc); break;
+                case 4: *val = MUXER_WINDOWS; break;
+                case 5: *val = soc->win_size; break;
+                case 6: *val = soc->shared_sram.cells; break;
+                case 7: *val = COMPACT_PORTALS; break;
+                case 8: *val = PORTAL_WORDS; break;
+                default: *val = 0; break;
             }
-        }
-        if (offset >= 0x100 && offset < 0x1000) {
+        } else if (offset >= 0x100 && offset < 0x1000) {
             uint32_t cid = (uint32_t)((offset - 0x100) >> 5);
             uint32_t reg = (uint32_t)(offset & 31);
-            if (cid >= soc->n_cores) { *val = 0; return BUS_OK; }
-            core_tile_t *t = &soc->tiles[cid];
-            switch (reg) {
-            case 0: *val = (mayn_word_t)(t->sw_rst ? 1 : 0); return BUS_OK;
-            case 1: *val = (mayn_word_t)(t->core.halted ? 1 : 0); return BUS_OK;
-            case 3: *val = t->intc.pend; return BUS_OK;
-            case 4: *val = t->intc.vec; return BUS_OK;
-            case 5: *val = t->intc.enable; return BUS_OK;
-            case 6: *val = t->load_addr; return BUS_OK;
-            case 8: *val = cid; return BUS_OK;
-            case 9: *val = (soc->small_core_mask & (1ull << cid)) ? 2 : 1; return BUS_OK;
-            case 10: *val = (soc->small_core_mask & (1ull << cid)) ? 0x200 : 0x100; return BUS_OK;
-            case 11: *val = t->local_cells; return BUS_OK;
-            default: *val = 0; return BUS_OK;
+            if (cid >= soc->n_cores) {
+                *val = 0;
+            } else {
+                core_tile_t *t = &soc->tiles[cid];
+                switch (reg) {
+                case 0: *val = (mayn_word_t)(__atomic_load_n(&t->sw_rst, __ATOMIC_ACQUIRE) ? 1 : 0); break;
+                case 1: *val = (mayn_word_t)(t->core.halted ? 1 : 0); break;
+                case 3: *val = __atomic_load_n(&t->intc.pend, __ATOMIC_ACQUIRE); break;
+                case 4: *val = t->intc.vec; break;
+                case 5: *val = t->intc.enable; break;
+                case 6: *val = t->load_addr; break;
+                case 8: *val = cid; break;
+                case 9: *val = (soc->small_core_mask & (1ull << cid)) ? 2 : 1; break;
+                case 10: *val = (soc->small_core_mask & (1ull << cid)) ? 0x200 : 0x100; break;
+                case 11: *val = t->local_cells; break;
+                default: *val = 0; break;
+                }
             }
-        }
-        if (offset >= 0x1000) {
+        } else if (offset >= 0x1000) {
             uint32_t ri = (uint32_t)((offset - 0x1000) >> 3), field = (uint32_t)(offset & 7);
             uint32_t cls, inst, ptile, caps, policy;
             mayn_word_t capacity;
-            if (ri >= resource_count(soc)) { *val = 0; return BUS_OK; }
-            resource_desc(soc, ri, &cls, &inst, &ptile, &caps, &capacity, &policy);
-            switch (field) {
-                case 0: *val = cls; break; case 1: *val = inst; break;
-                case 2: *val = ptile; break; case 3: *val = caps; break;
-                case 4: *val = capacity; break; case 5: *val = policy; break;
-                default: *val = 0; break;
+            if (ri >= resource_count(soc)) {
+                *val = 0;
+            } else {
+                resource_desc(soc, ri, &cls, &inst, &ptile, &caps, &capacity, &policy);
+                switch (field) {
+                    case 0: *val = cls; break; case 1: *val = inst; break;
+                    case 2: *val = ptile; break; case 3: *val = caps; break;
+                    case 4: *val = capacity; break; case 5: *val = policy; break;
+                    default: *val = 0; break;
+                }
             }
-            return BUS_OK;
+        } else {
+            *val = 0;
         }
-        *val = 0; return BUS_OK;
+    } else if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
+        st = mod_blk_read(&soc->blks[tile - TILE_BLK_DEV], offset, val);
+    } else if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
+        st = mod_dma_read(&soc->dmas[tile - TILE_DMA], offset, val);
+    } else if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
+        st = mod_div_read(&soc->divs[tile - TILE_DIV_BASE], offset, val);
+    } else if (tile >= TILE_FPU_BASE && tile < TILE_FPU_BASE + soc->n_fpus) {
+        st = mod_fpu_read(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
+    } else if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
+        st = mod_alu_read(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
+    } else if (tile == TILE_FB) {
+        st = mod_fb_read(&soc->fb, offset, val);
+    } else if (tile == TILE_INPUT) {
+        st = mod_input_read(&soc->input, offset, val);
+    } else if (tile == TILE_ETH && soc->has_eth) {
+        st = mod_eth_read(&soc->eth, offset, val);
+    } else if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
+        st = mod_bitop_read(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
+    } else if (tile < soc->n_cores && offset < soc->tiles[tile].local_cells) {
+        *val = __atomic_load_n(&soc->tiles[tile].local_ram[offset], __ATOMIC_RELAXED);
+        st = BUS_OK;
+    } else {
+        fprintf(stderr, "mayn_soc_emu: unmapped read tile=0x%" MAYN_PRIx " offset=0x%" MAYN_PRIx "\n", tile, offset);
+        st = BUS_ERR;
     }
-    if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
-        return mod_blk_read(&soc->blks[tile - TILE_BLK_DEV], offset, val);
-    }
-    if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
-        return mod_dma_read(&soc->dmas[tile - TILE_DMA], offset, val);
-    }
-    if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
-        return mod_div_read(&soc->divs[tile - TILE_DIV_BASE], offset, val);
-    }
-    if (tile >= TILE_FPU_BASE && tile < TILE_FPU_BASE + soc->n_fpus) {
-        return mod_fpu_read(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
-    }
-    if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
-        return mod_alu_read(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
-    }
-    if (tile == TILE_FB) {
-        return mod_fb_read(&soc->fb, offset, val);
-    }
-    if (tile == TILE_INPUT) {
-        return mod_input_read(&soc->input, offset, val);
-    }
-    if (tile == TILE_ETH && soc->has_eth) {
-        return mod_eth_read(&soc->eth, offset, val);
-    }
-    if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
-        return mod_bitop_read(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
-    }
-    if (tile < soc->n_cores) {
-        core_tile_t *t = &soc->tiles[tile];
-        if (offset < t->local_cells) {
-            *val = t->local_ram[offset];
-            return BUS_OK;
-        }
-    }
-    fprintf(stderr, "mayn_soc_emu: unmapped read tile=0x%" MAYN_PRIx " offset=0x%" MAYN_PRIx "\n", tile, offset);
-    return BUS_ERR;
+    if (soc->n_threads > 1) pthread_mutex_unlock(&soc->io_lock);
+    return st;
 }
 
 static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t offset, mayn_word_t val) {
@@ -231,96 +236,96 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
         return mod_sram_write(&soc->shared_sram, offset, val);
     }
     if (tile >= TILE_MAILBOX_BASE && tile < TILE_MAILBOX_BASE + soc->n_mailboxes) {
-        return mod_mailbox_write(&soc->mailboxes[tile - TILE_MAILBOX_BASE], offset, val);
+        uint32_t idx = (uint32_t)(tile - TILE_MAILBOX_BASE);
+        if (soc->n_threads > 1) pthread_mutex_lock(&soc->mbox_locks[idx]);
+        bus_status_t st = mod_mailbox_write(&soc->mailboxes[idx], offset, val);
+        if (soc->n_threads > 1) pthread_mutex_unlock(&soc->mbox_locks[idx]);
+        return st;
     }
+    bus_status_t st = BUS_ERR;
+    if (soc->n_threads > 1) pthread_mutex_lock(&soc->io_lock);
     if (tile >= TILE_SHARED_UART && tile < TILE_SHARED_UART + soc->n_uarts) {
-        return mod_uart_write(offset, val);
-    }
-    if (tile == TILE_CORE_CTRL_BASE && offset >= 0x100 && offset < 0x1000) {
+        st = mod_uart_write(offset, val);
+    } else if (tile == TILE_CORE_CTRL_BASE && offset >= 0x100 && offset < 0x1000) {
         uint32_t cid = (uint32_t)((offset - 0x100) >> 5);
         uint32_t reg = (uint32_t)(offset & 31);
-        if (cid >= soc->n_cores) return BUS_ERR;
-        core_tile_t *t = &soc->tiles[cid];
-        switch (reg) {
-            case 0: {
-                int new_rst = (val & 1) ? 1 : 0;
-                if (new_rst) {
-                    t->sw_rst = 1;
-                    t->core.halted = 0;
-                    t->intc.pend = 0;
-                    t->intc.period = 0;
-                    t->intc.counter = 0;
-                    t->intc.saved_ip = 0;
-                    t->intc.in_irq = 0;
-                } else if (t->sw_rst) {
-                    t->sw_rst = 0;
-                    mayn_bus_t bus = t->core.bus;
-                    int tr = t->core.trace;
-                    mayn_core_init(&t->core, cid, bus, tr);
-                    mod_alu_init(&t->alu);
-                    mod_muxer_init(&t->muxer);
-                    mod_timer_init(&t->timer);
-                    t->muxer.win[0].tile = TILE_SHARED_SRAM;
-                    t->muxer.win[0].base = 0;
-                    t->muxer.win[0].ctrl = 1;
-                    if (soc->n_mailboxes > 0) {
-                        t->muxer.win[1].tile = TILE_MAILBOX_BASE;
-                        t->muxer.win[1].base = 0;
-                        t->muxer.win[1].ctrl = 1;
+        if (cid >= soc->n_cores) {
+            st = BUS_ERR;
+        } else {
+            core_tile_t *t = &soc->tiles[cid];
+            st = BUS_OK;
+            switch (reg) {
+                case 0: {
+                    int new_rst = (val & 1) ? 1 : 0;
+                    if (new_rst) {
+                        __atomic_store_n(&t->sw_rst, 1, __ATOMIC_RELEASE);
+                        t->core.halted = 0;
+                        __atomic_store_n(&t->intc.pend, 0, __ATOMIC_RELEASE);
+                        t->intc.period = 0;
+                        t->intc.counter = 0;
+                        t->intc.saved_ip = 0;
+                        t->intc.in_irq = 0;
+                    } else if (__atomic_load_n(&t->sw_rst, __ATOMIC_ACQUIRE)) {
+                        mayn_bus_t bus = t->core.bus;
+                        int tr = t->core.trace;
+                        mayn_core_init(&t->core, cid, bus, tr);
+                        mod_alu_init(&t->alu);
+                        mod_muxer_init(&t->muxer);
+                        mod_timer_init(&t->timer);
+                        t->muxer.win[0].tile = TILE_SHARED_SRAM;
+                        t->muxer.win[0].base = 0;
+                        t->muxer.win[0].ctrl = 1;
+                        if (soc->n_mailboxes > 0) {
+                            t->muxer.win[1].tile = TILE_MAILBOX_BASE;
+                            t->muxer.win[1].base = 0;
+                            t->muxer.win[1].ctrl = 1;
+                        }
+                        /* Load boot vector from local_ram[0] (matches RTL S_BOOT) */
+                        t->core.regs[0] = __atomic_load_n(&t->local_ram[0], __ATOMIC_RELAXED);
+                        if (t->core.regs[0] == 0) t->core.halted = 1;
+                        __atomic_store_n(&t->sw_rst, 0, __ATOMIC_RELEASE);
                     }
-                    /* Load boot vector from local_ram[0] (matches RTL S_BOOT) */
-                    t->core.regs[0] = t->local_ram[0];
-                    if (t->core.regs[0] == 0) t->core.halted = 1;
+                    break;
                 }
-                return BUS_OK;
+                case 2: __atomic_fetch_or(&t->intc.pend, val, __ATOMIC_RELEASE); break;
+                case 4: t->intc.vec = val; break;
+                case 5: t->intc.enable = val; break;
+                case 6: t->load_addr = val & (t->local_cells - 1); break;
+                case 7:
+                    if (t->load_addr < t->local_cells)
+                        __atomic_store_n(&t->local_ram[t->load_addr], val, __ATOMIC_RELAXED);
+                    t->load_addr = (t->load_addr + 1) & (t->local_cells - 1);
+                    break;
+                default: break;
             }
-            case 2: t->intc.pend |= val; return BUS_OK;
-            case 4: t->intc.vec = val; return BUS_OK;
-            case 5: t->intc.enable = val; return BUS_OK;
-            case 6: t->load_addr = val & (t->local_cells - 1); return BUS_OK;
-            case 7:
-                if (t->load_addr < t->local_cells) t->local_ram[t->load_addr] = val;
-                t->load_addr = (t->load_addr + 1) & (t->local_cells - 1);
-                return BUS_OK;
-            default: return BUS_OK;
         }
+    } else if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
+        st = mod_blk_write(&soc->blks[tile - TILE_BLK_DEV], offset, val);
+    } else if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
+        st = mod_dma_write(&soc->dmas[tile - TILE_DMA], offset, val);
+    } else if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
+        st = mod_div_write(&soc->divs[tile - TILE_DIV_BASE], offset, val);
+    } else if (tile >= TILE_FPU_BASE && tile < TILE_FPU_BASE + soc->n_fpus) {
+        st = mod_fpu_write(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
+    } else if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
+        st = mod_alu_write(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
+    } else if (tile == TILE_FB) {
+        st = mod_fb_write(&soc->fb, offset, val);
+    } else if (tile == TILE_INPUT) {
+        st = mod_input_write(&soc->input, offset, val);
+    } else if (tile == TILE_ETH && soc->has_eth) {
+        st = mod_eth_write(&soc->eth, offset, val);
+    } else if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
+        st = mod_bitop_write(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
+    } else if (tile < soc->n_cores && offset < soc->tiles[tile].local_cells) {
+        __atomic_store_n(&soc->tiles[tile].local_ram[offset], val, __ATOMIC_RELAXED);
+        st = BUS_OK;
+    } else {
+        fprintf(stderr, "mayn_soc_emu: unmapped write tile=0x%" MAYN_PRIx " offset=0x%" MAYN_PRIx "\n", tile, offset);
+        st = BUS_ERR;
     }
-    if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
-        return mod_blk_write(&soc->blks[tile - TILE_BLK_DEV], offset, val);
-    }
-    if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
-        return mod_dma_write(&soc->dmas[tile - TILE_DMA], offset, val);
-    }
-    if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
-        return mod_div_write(&soc->divs[tile - TILE_DIV_BASE], offset, val);
-    }
-    if (tile >= TILE_FPU_BASE && tile < TILE_FPU_BASE + soc->n_fpus) {
-        return mod_fpu_write(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
-    }
-    if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
-        return mod_alu_write(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
-    }
-    if (tile == TILE_FB) {
-        return mod_fb_write(&soc->fb, offset, val);
-    }
-    if (tile == TILE_INPUT) {
-        return mod_input_write(&soc->input, offset, val);
-    }
-    if (tile == TILE_ETH && soc->has_eth) {
-        return mod_eth_write(&soc->eth, offset, val);
-    }
-    if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
-        return mod_bitop_write(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
-    }
-    if (tile < soc->n_cores) {
-        core_tile_t *t = &soc->tiles[tile];
-        if (offset < t->local_cells) {
-            t->local_ram[offset] = val;
-            return BUS_OK;
-        }
-    }
-    fprintf(stderr, "mayn_soc_emu: unmapped write tile=0x%" MAYN_PRIx " offset=0x%" MAYN_PRIx "\n", tile, offset);
-    return BUS_ERR;
+    if (soc->n_threads > 1) pthread_mutex_unlock(&soc->io_lock);
+    return st;
 }
 
 static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, mayn_word_t *val) {
@@ -333,12 +338,17 @@ static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, 
         if (addr >= 0x0008 && addr <= 0x000F) return mod_muxer_read(&t->muxer, addr - 0x0008, val);
         if (addr >= 0x0010 && addr <= 0x001F) return mod_alu_read(&t->alu, addr - 0x0010, val);
         if (addr >= 0x0020 && addr <= 0x002F) return mod_timer_read(&t->timer, addr - 0x0020, val);
-        if (addr >= 0x0030 && addr <= 0x0037) return mod_uart_read(addr - 0x0030, val);
+        if (addr >= 0x0030 && addr <= 0x0037) {
+            if (soc->n_threads > 1) pthread_mutex_lock(&soc->io_lock);
+            bus_status_t st = mod_uart_read(addr - 0x0030, val);
+            if (soc->n_threads > 1) pthread_mutex_unlock(&soc->io_lock);
+            return st;
+        }
         if (addr >= 0x0038 && addr <= 0x003F) {
             switch (addr - 0x0038) {
                 case 0: *val = t->intc.vec; return BUS_OK;
                 case 1: *val = t->intc.enable; return BUS_OK;
-                case 2: *val = t->intc.pend; return BUS_OK;
+                case 2: *val = __atomic_load_n(&t->intc.pend, __ATOMIC_ACQUIRE); return BUS_OK;
                 case 3: *val = t->intc.period; return BUS_OK;
                 case 5: *val = t->intc.saved_ip; return BUS_OK;
                 case 7: *val = t->intc.fault_addr; return BUS_OK;
@@ -352,7 +362,7 @@ static bus_status_t soc_bus_read(void *ctx, uint32_t core_id, mayn_word_t addr, 
                                        t->muxer.portal[p].base + ((addr - PORTAL_BASE_ADDR) % PORTAL_WORDS), val);
         }
         if (addr < t->local_cells) {
-            *val = t->local_ram[addr];
+            *val = __atomic_load_n(&t->local_ram[addr], __ATOMIC_RELAXED);
             return BUS_OK;
         }
         return BUS_ERR;
@@ -378,14 +388,19 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
         if (addr >= 0x0008 && addr <= 0x000F) return mod_muxer_write(&t->muxer, addr - 0x0008, val);
         if (addr >= 0x0010 && addr <= 0x001F) return mod_alu_write(&t->alu, addr - 0x0010, val);
         if (addr >= 0x0020 && addr <= 0x002F) return mod_timer_write(&t->timer, addr - 0x0020, val);
-        if (addr >= 0x0030 && addr <= 0x0037) return mod_uart_write(addr - 0x0030, val);
+        if (addr >= 0x0030 && addr <= 0x0037) {
+            if (soc->n_threads > 1) pthread_mutex_lock(&soc->io_lock);
+            bus_status_t st = mod_uart_write(addr - 0x0030, val);
+            if (soc->n_threads > 1) pthread_mutex_unlock(&soc->io_lock);
+            return st;
+        }
         if (addr >= 0x0038 && addr <= 0x003F) {
             switch (addr - 0x0038) {
                 case 0: t->intc.vec = val; return BUS_OK;
                 case 1: t->intc.enable = val; return BUS_OK;
-                case 2: t->intc.pend &= ~val; return BUS_OK; /* write-1-to-clear */
+                case 2: __atomic_fetch_and(&t->intc.pend, ~val, __ATOMIC_ACQ_REL); return BUS_OK; /* write-1-to-clear */
                 case 3: t->intc.period = val; t->intc.counter = 0; return BUS_OK;
-                case 4: t->intc.pend |= val; return BUS_OK;  /* software trigger */
+                case 4: __atomic_fetch_or(&t->intc.pend, val, __ATOMIC_RELEASE); return BUS_OK;  /* software trigger */
                 case 6:
                     t->intc.in_irq = 0;
                     if (val != 0) t->core.regs[0] = val;
@@ -401,7 +416,7 @@ static bus_status_t soc_bus_write(void *ctx, uint32_t core_id, mayn_word_t addr,
                                         t->muxer.portal[p].base + ((addr - PORTAL_BASE_ADDR) % PORTAL_WORDS), val);
         }
         if (addr < t->local_cells) {
-            t->local_ram[addr] = val;
+            __atomic_store_n(&t->local_ram[addr], val, __ATOMIC_RELAXED);
             return BUS_OK;
         }
         return BUS_ERR;
@@ -429,14 +444,118 @@ static int load_bin(core_tile_t *t, const char *path) {
     return 0;
 }
 
+static int step_core(core_tile_t *t) {
+    if (__atomic_load_n(&t->sw_rst, __ATOMIC_ACQUIRE)) return 0;
+    mod_timer_tick(&t->timer);
+    if (t->intc.period > 0 && !t->core.halted) {
+        if (++t->intc.counter >= t->intc.period) {
+            t->intc.counter = 0;
+            __atomic_fetch_or(&t->intc.pend, (mayn_word_t)1, __ATOMIC_RELEASE);
+        }
+    }
+    if (!t->core.halted && t->core.regs[0] != 0 &&
+        !t->intc.in_irq && t->intc.vec != 0 &&
+        (__atomic_load_n(&t->intc.pend, __ATOMIC_ACQUIRE) & t->intc.enable) != 0) {
+        t->intc.saved_ip = t->core.regs[0];
+        t->intc.in_irq = 1;
+        t->core.regs[0] = t->intc.vec;
+    }
+    if (mayn_core_step(&t->core)) {
+        return 1;
+    } else if (t->intc.faulted && t->intc.fault_vec != 0) {
+        /* Hardware fault trap: deliver to kernel instead of halting the machine! */
+        t->intc.faulted = 0;
+        t->intc.saved_ip = t->core.regs[0];
+        t->intc.in_irq = 1;
+        t->core.halted = 0;
+        t->core.regs[0] = t->intc.fault_vec;
+        return 1;
+    }
+    return 0;
+}
+
+typedef struct par_pool par_pool_t;
+
+typedef struct {
+    par_pool_t *pool;
+    uint32_t    start;
+    uint32_t    end;
+    pthread_t   thread;
+} par_worker_t;
+
+struct par_pool {
+    soc_t           *soc;
+    par_worker_t    *workers;
+    uint32_t         n_workers;
+    pthread_mutex_t  mu;
+    pthread_cond_t   cv_start;
+    pthread_cond_t   cv_done;
+    uint64_t         epoch;
+    uint64_t         epoch_ticks;
+    int              stop;
+    uint32_t         done_count;
+    int              any_active;
+};
+
+static int run_slice_ticks(soc_t *soc, uint32_t start, uint32_t end, uint64_t nticks) {
+    int active = 0;
+    for (uint64_t k = 0; k < nticks; k++) {
+        int tick_active = 0;
+        for (uint32_t i = start; i < end; i++) {
+            if (step_core(&soc->tiles[i])) tick_active = 1;
+        }
+        if (tick_active) {
+            active = 1;
+        } else {
+            break;
+        }
+    }
+    return active;
+}
+
+static void *par_worker_fn(void *arg) {
+    par_worker_t *w = (par_worker_t *)arg;
+    par_pool_t *p = w->pool;
+    uint64_t seen_epoch = 0;
+
+    for (;;) {
+        pthread_mutex_lock(&p->mu);
+        while (!p->stop && p->epoch == seen_epoch) {
+            pthread_cond_wait(&p->cv_start, &p->mu);
+        }
+        if (p->stop) {
+            pthread_mutex_unlock(&p->mu);
+            break;
+        }
+        seen_epoch = p->epoch;
+        uint64_t nticks = p->epoch_ticks;
+        pthread_mutex_unlock(&p->mu);
+
+        int active = run_slice_ticks(p->soc, w->start, w->end, nticks);
+
+        pthread_mutex_lock(&p->mu);
+        if (active) p->any_active = 1;
+        p->done_count++;
+        if (p->done_count == p->n_workers) {
+            pthread_cond_signal(&p->cv_done);
+        }
+        pthread_mutex_unlock(&p->mu);
+    }
+    return NULL;
+}
+
 static void usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s [options] [default.bin]\n"
             "  -n <cores>        Number of cores (default 2, max %d)\n"
+            "  -j <threads>      Host threads for parallel execution (default 1, 0 = auto)\n"
+            "  --quantum <ticks> Sync epoch ticks in parallel mode (default 1024)\n"
             "  -b <mailboxes>    Number of mailboxes (default 4, max %d)\n"
+            "  -U <uarts>        Number of UARTs (0x300+, default 1, max 8)\n"
             "  -D <divs>         Number of hardware dividers (0x600+, default 1, max 8)\n"
             "  -F <fpus>         Number of hardware FPUs (0x700+, default 1, max 8)\n"
             "  -A <xalus>        Number of extra shared ALUs (0xA00+, default 0, max 8)\n"
+            "  -K <bitops>       Number of bit-manip tiles (0xD00+, default 1, max 8)\n"
             "  --cfg <soc.conf>  Load counts from mayn_cfg manifest (build/mayn_soc.conf)\n"
             "  -m <cells>        Per-core local RAM cells (default 65536)\n"
             "  -s <cells>        Shared SRAM cells (default 65536)\n"
@@ -455,9 +574,12 @@ static void usage(const char *prog) {
 
 int main(int argc, char **argv) {
     uint32_t n_cores = 2;
+    uint32_t n_threads = 1;
+    uint64_t quantum = 1024;
     uint32_t n_mailboxes = 4;
     uint32_t n_uarts = 1;
     uint32_t n_blks = 0;
+    uint32_t n_dmas = 1;
     uint32_t n_divs = 1;
     uint32_t n_fpus = 1;
     uint32_t n_xalus = 0;
@@ -479,9 +601,12 @@ int main(int argc, char **argv) {
     const char *blk_paths[MAX_COMP_TILES] = {0};
     const char *fb_out_path = NULL;
     const char *net_mode = "nat";
+    int net_mode_explicit = 0, threads_explicit = 0, quantum_explicit = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) n_cores = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "-j") == 0 && i + 1 < argc) { n_threads = (uint32_t)strtoul(argv[++i], NULL, 0); threads_explicit = 1; }
+        else if (strcmp(argv[i], "--quantum") == 0 && i + 1 < argc) { quantum = strtoull(argv[++i], NULL, 0); quantum_explicit = 1; }
         else if (strcmp(argv[i], "-b") == 0 && i + 1 < argc) n_mailboxes = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-U") == 0 && i + 1 < argc) n_uarts = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-D") == 0 && i + 1 < argc) n_divs = (uint32_t)strtoul(argv[++i], NULL, 0);
@@ -496,12 +621,21 @@ int main(int argc, char **argv) {
                 unsigned long v = 0;
                 if (sscanf(ln, "N_CORES=%lu", &v) == 1) n_cores = (uint32_t)v;
                 else if (!strncmp(ln, "SMALL_CORE_MASK=", 16)) small_core_mask = strtoull(ln + 16, NULL, 0);
+                else if (sscanf(ln, "LOCAL_WORDS=%lu", &v) == 1 && v >= 512) local_cells = (mayn_word_t)v;
                 else if (sscanf(ln, "SHRAM_WORDS=%lu", &v) == 1 && v >= 4096) shared_cells = (mayn_word_t)v;
                 else if (sscanf(ln, "MOD_mbox=%lu", &v) == 1) n_mailboxes = (uint32_t)v;
+                else if (sscanf(ln, "MOD_uart=%lu", &v) == 1) n_uarts = (uint32_t)v;
+                else if (sscanf(ln, "MOD_dma=%lu", &v) == 1) n_dmas = (uint32_t)v;
                 else if (sscanf(ln, "MOD_div=%lu", &v) == 1) n_divs = (uint32_t)v;
                 else if (sscanf(ln, "MOD_fpu=%lu", &v) == 1) n_fpus = (uint32_t)v;
                 else if (sscanf(ln, "MOD_xalu=%lu", &v) == 1) n_xalus = (uint32_t)v;
                 else if (sscanf(ln, "MOD_bitop=%lu", &v) == 1) n_bitops = (uint32_t)v;
+                else if (sscanf(ln, "MOD_eth-mac=%lu", &v) == 1 && !net_mode_explicit) {
+                    if (v == 0) net_mode = "none";
+                    else if (strcmp(net_mode, "none") == 0) net_mode = "nat";
+                }
+                else if (sscanf(ln, "EMU_THREADS=%lu", &v) == 1 && !threads_explicit) n_threads = (uint32_t)v;
+                else if (sscanf(ln, "EMU_QUANTUM=%lu", &v) == 1 && !quantum_explicit) quantum = (uint64_t)v;
             }
             fclose(cf);
         }
@@ -512,7 +646,7 @@ int main(int argc, char **argv) {
             if (n_blks < MAX_COMP_TILES) blk_paths[n_blks++] = argv[++i];
             else i++;
         }
-        else if (strcmp(argv[i], "-N") == 0 && i + 1 < argc) net_mode = argv[++i];
+        else if (strcmp(argv[i], "-N") == 0 && i + 1 < argc) { net_mode = argv[++i]; net_mode_explicit = 1; }
         else if (strcmp(argv[i], "-G") == 0) gui = 1;
         else if (strcmp(argv[i], "--fb-out") == 0 && i + 1 < argc) fb_out_path = argv[++i];
         else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
@@ -533,9 +667,24 @@ int main(int argc, char **argv) {
         usage(argv[0]);
     }
 
+    if (n_threads == 0) {
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        n_threads = (cpus > 1) ? (uint32_t)cpus : 1;
+    }
+    if (n_threads > n_cores) n_threads = n_cores;
+    if (n_threads < 1) n_threads = 1;
+    if (quantum == 0) quantum = 1;
+
     soc_t *soc = calloc(1, sizeof(soc_t));
     if (!soc) { perror("calloc"); return 1; }
     soc->n_cores = n_cores;
+    soc->n_threads = n_threads;
+    if (soc->n_threads > 1) {
+        pthread_mutex_init(&soc->io_lock, NULL);
+        for (uint32_t i = 0; i < MAX_MAILBOXES; i++) {
+            pthread_mutex_init(&soc->mbox_locks[i], NULL);
+        }
+    }
     soc->small_core_mask = small_core_mask;
     soc->n_mailboxes = n_mailboxes;
     if (n_uarts == 0) n_uarts = 1;
@@ -545,7 +694,8 @@ int main(int argc, char **argv) {
     if (n_blks == 0) n_blks = 1;
     soc->n_blks = n_blks;
     for (uint32_t i = 0; i < n_blks; i++) mod_blk_init(&soc->blks[i], blk_paths[i]);
-    soc->n_dmas = 1;
+    if (n_dmas > MAX_COMP_TILES) n_dmas = MAX_COMP_TILES;
+    soc->n_dmas = n_dmas;
     for (uint32_t i = 0; i < soc->n_dmas; i++) mod_dma_init(&soc->dmas[i]);
     if (n_divs > MAX_COMP_TILES) n_divs = MAX_COMP_TILES;
     if (n_fpus > MAX_COMP_TILES) n_fpus = MAX_COMP_TILES;
@@ -612,50 +762,114 @@ int main(int argc, char **argv) {
     }
 
     uint64_t ticks = 0;
-    for (;;) {
-        int active = 0;
-        if (gui && (ticks & 4095) == 0) mod_fb_poll(&soc->fb);
-        if (soc->has_eth && (ticks & 255) == 0) mod_eth_poll(&soc->eth);
-        for (uint32_t d = 0; d < soc->n_dmas; d++) {
-            mod_dma_tick(&soc->dmas[d], soc,
-                         (dma_tile_read_fn)route_tile_read,
-                         (dma_tile_write_fn)route_tile_write);
+    if (soc->n_threads <= 1) {
+        for (;;) {
+            int active = 0;
+            if (gui && (ticks & 4095) == 0) mod_fb_poll(&soc->fb);
+            if (soc->has_eth && (ticks & 255) == 0) mod_eth_poll(&soc->eth);
+            for (uint32_t d = 0; d < soc->n_dmas; d++) {
+                mod_dma_tick(&soc->dmas[d], soc,
+                             (dma_tile_read_fn)route_tile_read,
+                             (dma_tile_write_fn)route_tile_write);
+            }
+            for (uint32_t i = 0; i < n_cores; i++) {
+                if (step_core(&soc->tiles[i])) active = 1;
+            }
+            ticks++;
+            if (!active) break;
+            if (max_cycles && ticks >= max_cycles) {
+                fprintf(stderr, "mayn_soc_emu: reached max cycles (%llu)\n", (unsigned long long)max_cycles);
+                break;
+            }
         }
-        for (uint32_t i = 0; i < n_cores; i++) {
-            core_tile_t *t = &soc->tiles[i];
-            if (t->sw_rst) continue;
-            mod_timer_tick(&t->timer);
-            if (t->intc.period > 0 && !t->core.halted) {
-                if (++t->intc.counter >= t->intc.period) {
-                    t->intc.counter = 0;
-                    t->intc.pend |= 1;
+    } else {
+        uint32_t n_workers = soc->n_threads - 1;
+        par_pool_t pool;
+        memset(&pool, 0, sizeof(pool));
+        pool.soc = soc;
+        pool.n_workers = n_workers;
+        pool.workers = calloc(n_workers, sizeof(par_worker_t));
+        if (!pool.workers) { perror("calloc"); return 1; }
+        pthread_mutex_init(&pool.mu, NULL);
+        pthread_cond_init(&pool.cv_start, NULL);
+        pthread_cond_init(&pool.cv_done, NULL);
+
+        uint32_t base = n_cores / soc->n_threads;
+        uint32_t rem = n_cores % soc->n_threads;
+        uint32_t main_start = 0;
+        uint32_t main_end = base + (rem > 0 ? 1 : 0);
+        uint32_t cur = main_end;
+        for (uint32_t w = 0; w < n_workers; w++) {
+            uint32_t len = base + ((w + 1) < rem ? 1 : 0);
+            pool.workers[w].pool = &pool;
+            pool.workers[w].start = cur;
+            pool.workers[w].end = cur + len;
+            cur += len;
+            if (pthread_create(&pool.workers[w].thread, NULL, par_worker_fn, &pool.workers[w]) != 0) {
+                perror("pthread_create");
+                return 1;
+            }
+        }
+
+        for (;;) {
+            uint64_t epoch_ticks = quantum;
+            if (max_cycles && ticks + epoch_ticks > max_cycles) {
+                epoch_ticks = max_cycles - ticks;
+            }
+            if (gui) {
+                pthread_mutex_lock(&soc->io_lock);
+                mod_fb_poll(&soc->fb);
+                pthread_mutex_unlock(&soc->io_lock);
+            }
+            if (soc->has_eth) {
+                pthread_mutex_lock(&soc->io_lock);
+                mod_eth_poll(&soc->eth);
+                pthread_mutex_unlock(&soc->io_lock);
+            }
+            for (uint32_t d = 0; d < soc->n_dmas; d++) {
+                for (uint64_t k = 0; k < epoch_ticks && soc->dmas[d].cmd != 0; k++) {
+                    mod_dma_tick(&soc->dmas[d], soc,
+                                 (dma_tile_read_fn)route_tile_read,
+                                 (dma_tile_write_fn)route_tile_write);
                 }
             }
-            if (!t->core.halted && t->core.regs[0] != 0 &&
-                !t->intc.in_irq && t->intc.vec != 0 &&
-                (t->intc.pend & t->intc.enable) != 0) {
-                t->intc.saved_ip = t->core.regs[0];
-                t->intc.in_irq = 1;
-                t->core.regs[0] = t->intc.vec;
+
+            pthread_mutex_lock(&pool.mu);
+            pool.epoch_ticks = epoch_ticks;
+            pool.done_count = 0;
+            pool.any_active = 0;
+            pool.epoch++;
+            pthread_cond_broadcast(&pool.cv_start);
+            pthread_mutex_unlock(&pool.mu);
+
+            int local_active = run_slice_ticks(soc, main_start, main_end, epoch_ticks);
+
+            pthread_mutex_lock(&pool.mu);
+            while (pool.done_count < pool.n_workers) {
+                pthread_cond_wait(&pool.cv_done, &pool.mu);
             }
-            if (mayn_core_step(&t->core)) {
-                active = 1;
-            } else if (t->intc.faulted && t->intc.fault_vec != 0) {
-                /* Hardware fault trap: deliver to kernel instead of halting the machine! */
-                t->intc.faulted = 0;
-                t->intc.saved_ip = t->core.regs[0];
-                t->intc.in_irq = 1;
-                t->core.halted = 0;
-                t->core.regs[0] = t->intc.fault_vec;
-                active = 1;
+            int active = local_active | pool.any_active;
+            pthread_mutex_unlock(&pool.mu);
+
+            ticks += epoch_ticks;
+            if (!active) break;
+            if (max_cycles && ticks >= max_cycles) {
+                fprintf(stderr, "mayn_soc_emu: reached max cycles (%llu)\n", (unsigned long long)max_cycles);
+                break;
             }
         }
-        ticks++;
-        if (!active) break;
-        if (max_cycles && ticks >= max_cycles) {
-            fprintf(stderr, "mayn_soc_emu: reached max cycles (%llu)\n", (unsigned long long)max_cycles);
-            break;
+
+        pthread_mutex_lock(&pool.mu);
+        pool.stop = 1;
+        pthread_cond_broadcast(&pool.cv_start);
+        pthread_mutex_unlock(&pool.mu);
+        for (uint32_t w = 0; w < n_workers; w++) {
+            pthread_join(pool.workers[w].thread, NULL);
         }
+        pthread_cond_destroy(&pool.cv_done);
+        pthread_cond_destroy(&pool.cv_start);
+        pthread_mutex_destroy(&pool.mu);
+        free(pool.workers);
     }
 
     if (dump) {
@@ -673,6 +887,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "Total ticks: %llu\n", (unsigned long long)ticks);
     }
 
+    if (soc->n_threads > 1) {
+        for (uint32_t i = 0; i < MAX_MAILBOXES; i++) {
+            pthread_mutex_destroy(&soc->mbox_locks[i]);
+        }
+        pthread_mutex_destroy(&soc->io_lock);
+    }
     for (uint32_t i = 0; i < n_cores; i++) free(soc->tiles[i].local_ram);
     if (soc->has_eth) mod_eth_close(&soc->eth);
     mod_fb_close(&soc->fb);

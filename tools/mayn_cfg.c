@@ -75,6 +75,8 @@ typedef struct {
     int     fpu_half_clk;  /* 1=independent /2 CDC clock domain */
     int     boot_mode;     /* 0=uart, 1=standalone boot image, 2=complete image */
     int     fb_bpp;        /* 8=RGB332 (48KB), 16=RGB565 (96KB), 24=RGB888 (144KB) */
+    int     emu_threads;   /* 1=sequential, 0=auto-detect host CPUs, N=threads */
+    int     emu_quantum;   /* ticks per sync epoch in parallel emulator mode */
     ModSpec mods[MAX_MODS];
     int     n_mods;
     int     next_custom_tile;
@@ -354,6 +356,8 @@ static void init_config_for_board(const Catalog *cat, SocConfig *c, int board_id
     c->fpu_half_clk     = 1;
     c->boot_mode        = 1;
     c->fb_bpp           = 8; /* default 8-bit RGB332 (48KB BRAM); use 16 or 24 for truecolor */
+    c->emu_threads      = 1;
+    c->emu_quantum      = 1024;
     c->n_mods           = cat->n_mods;
     c->next_custom_tile = 0xF00;
     for (int i = 0; i < cat->n_mods; i++) {
@@ -423,7 +427,7 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
     if (!f) { perror(path); return -1; }
 
     /* Reset module counts to 0 when loading an explicit [modules] table */
-    int sec = 0; /* 1=soc, 2=modules, 3=custom, 4=core */
+    int sec = 0; /* 1=soc, 2=modules, 3=custom, 4=core, 5=emu */
     int cleared_mods = 0;
     int saw_core_table = 0;
     CoreGroup *cur_core = NULL;
@@ -469,7 +473,8 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
                 memset(cur_core, 0, sizeof(*cur_core));
                 strcpy(cur_core->type, "mayn_core");
                 cur_core->count = 1;
-            } else sec = 0;
+            } else if (!strcmp(s, "[emu]")) sec = 5;
+            else sec = 0;
             continue;
         }
 
@@ -505,6 +510,12 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
             } else if (!strcmp(k, "fb_bpp")) {
                 int bpp = parse_int(v);
                 c->fb_bpp = (bpp == 24) ? 24 : (bpp == 16 ? 16 : 8);
+            } else if (!strcmp(k, "emu_threads")) {
+                int t = parse_int(v);
+                c->emu_threads = (t < 0) ? 0 : t;
+            } else if (!strcmp(k, "emu_quantum")) {
+                int q = parse_int(v);
+                c->emu_quantum = (q < 1) ? 1 : q;
             }
         } else if (sec == 2) {
             if (set_mod_count(c, k, parse_int(v)) < 0) {
@@ -521,6 +532,14 @@ static int load_soc_toml(const Catalog *cat, SocConfig *c, const char *path) {
         } else if (sec == 4 && cur_core) {
             if (!strcmp(k, "type")) unquote(cur_core->type, sizeof(cur_core->type), v);
             else if (!strcmp(k, "count")) cur_core->count = parse_int(v);
+        } else if (sec == 5) {
+            if (!strcmp(k, "threads")) {
+                int t = parse_int(v);
+                c->emu_threads = (t < 0) ? 0 : t;
+            } else if (!strcmp(k, "quantum")) {
+                int q = parse_int(v);
+                c->emu_quantum = (q < 1) ? 1 : q;
+            }
         }
     }
     if (has_pending_custom && c_id[0]) {
@@ -571,6 +590,11 @@ static int save_soc_toml(const Catalog *cat, const SocConfig *c, const char *pat
         fprintf(f, "dsp     = %d\n", m->ecp5_dsp32);
         fprintf(f, "bram_kb = %d\n", m->ecp5_bram_kb);
         fprintf(f, "tile    = 0x%03X\n", m->tile_base);
+    }
+    if (c->emu_threads != 1 || c->emu_quantum != 1024) {
+        fprintf(f, "\n[emu]\n");
+        fprintf(f, "threads = %d\n", c->emu_threads);
+        fprintf(f, "quantum = %d\n", c->emu_quantum);
     }
     fclose(f);
     printf("Saved %s\n", path);
@@ -728,6 +752,15 @@ static void print_report(const Catalog *cat, const SocConfig *c) {
     printf("    LocalMUL=%s  FPU-CDC=%s  Boot=%s  FB-Color=%d-bit\n\n",
            mul_str, c->fpu_half_clk ? "half-clk" : "sync", boot_str, c->fb_bpp);
 
+    char tstr[32];
+    if (c->emu_threads == 0) strcpy(tstr, "0 (auto)");
+    else if (c->emu_threads == 1) strcpy(tstr, "1 (seq)");
+    else snprintf(tstr, sizeof(tstr), "%d", c->emu_threads);
+    printf("  [Emulator Settings]\n");
+    printf("    Threads=%s  Quantum=%d  Bitop=%d  Eth=%s\n\n",
+           tstr, c->emu_quantum, get_mod_count(c, "bitop"),
+           get_mod_count(c, "eth-mac") > 0 ? "on" : "off");
+
     printf("  [Active Modules & Auto Tile Map]\n");
     printf("    %-11s  %-11s  %3s  %7s  %4s  %6s  %s\n",
            "Module", "Tiles", "Qty", lut_unit, "DSP", "BRAM", "Description");
@@ -776,10 +809,13 @@ static void print_json(const Catalog *cat, const SocConfig *c) {
     int n_small = 0;
     for (int i = 0; i < c->n_cores; i++) if (c->small_core_mask & (1u << i)) n_small++;
     printf("{\"board\":\"%s\",\"xlen\":%d,\"cores\":%d,\"small_cores\":%d,\"small_core_mask\":\"0x%X\","
+           "\"bitops\":%d,\"has_eth\":%s,\"emu_threads\":%d,\"emu_quantum\":%d,"
            "\"luts\":%d,\"max_luts\":%d,\"ffs\":%d,\"max_ffs\":%d,"
            "\"dsps\":%d,\"max_dsps\":%d,\"bram_kb\":%d,\"max_bram_kb\":%d,"
            "\"est_mhz\":%d,\"fits_safe\":%s,\"fits_hard\":%s}\n",
            b->id, c->xlen, c->n_cores, n_small, c->small_core_mask,
+           get_mod_count(c, "bitop"), get_mod_count(c, "eth-mac") > 0 ? "true" : "false",
+           c->emu_threads, c->emu_quantum,
            r.luts, b->luts, r.ffs, b->ffs, r.dsps, b->dsps, r.bram_kb, b->bram_kb,
            r.est_mhz, r.fits_safe ? "true" : "false", r.fits_hard ? "true" : "false");
 }
@@ -802,9 +838,11 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
     fprintf(f, "`define MAYN_CFG_LOCAL_WORDS    %d\n", c->local_words);
     fprintf(f, "`define MAYN_CFG_SHRAM_WORDS    %d\n", c->shram_words);
     fprintf(f, "`define MAYN_CFG_HAS_DMA        1'b%d\n", get_mod_count(c, "dma") > 0 ? 1 : 0);
+    fprintf(f, "`define MAYN_CFG_N_DMA          %d\n", get_mod_count(c, "dma"));
     fprintf(f, "`define MAYN_CFG_N_DIV          %d\n", get_mod_count(c, "div"));
     fprintf(f, "`define MAYN_CFG_N_FPU          %d\n", get_mod_count(c, "fpu"));
     fprintf(f, "`define MAYN_CFG_N_XALU         %d\n", get_mod_count(c, "xalu"));
+    fprintf(f, "`define MAYN_CFG_N_BITOP        %d\n", get_mod_count(c, "bitop"));
     fprintf(f, "`define MAYN_CFG_HAS_LOCAL_MUL  1'b%d\n", c->mul_mode != 0 ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_PIPE_LOCAL_MUL 1'b%d\n", c->mul_mode == 2 ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_FPU_HALF_CLK   1'b%d\n", c->fpu_half_clk ? 1 : 0);
@@ -821,6 +859,7 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
     fprintf(f, "`define MAYN_CFG_FB_COLOR_BITS  %d\n", c->fb_bpp);
     fprintf(f, "`define MAYN_CFG_HAS_PS2        1'b%d\n", (get_mod_count(c, "ps2") > 0 || get_mod_count(c, "usb-hid") > 0) ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_HAS_SD         1'b%d\n", get_mod_count(c, "sd-spi") > 0 ? 1 : 0);
+    fprintf(f, "`define MAYN_CFG_HAS_ETH        1'b%d\n", get_mod_count(c, "eth-mac") > 0 ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_BOOT_HEX       \"%s\"\n", boot_hex);
     fprintf(f, "`define MAYN_CFG_WORKER_HEX     \"%s\"\n", work_hex);
     fprintf(f, "`define MAYN_CFG_CLK_HZ         %d_000_000\n", r.est_mhz);
@@ -852,8 +891,21 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
             if (m->count > 0) fprintf(cf, "MOD_%s=%d  # tile=0x%03X\n", m->id, m->count, m->tile_base);
         }
         int has_disp = get_mod_count(c, "hdmi") > 0 || get_mod_count(c, "vga") > 0;
+        int has_eth  = get_mod_count(c, "eth-mac") > 0;
+        fprintf(cf, "EMU_THREADS=%d\nEMU_QUANTUM=%d\n", c->emu_threads, c->emu_quantum);
         fprintf(cf, "EMU_BIN=%s\n", c->xlen == 64 ? "build/mayn_soc_emu" : "build/mayn32_soc_emu");
-        fprintf(cf, "EMU_FLAGS=-n %d -s %d%s\n", c->n_cores, c->shram_words, has_disp ? " -G" : "");
+        fprintf(cf, "EMU_FLAGS=-n %d -m %d -s %d -b %d -D %d -F %d -A %d -K %d",
+                c->n_cores, c->local_words, c->shram_words,
+                get_mod_count(c, "mbox"), get_mod_count(c, "div"),
+                get_mod_count(c, "fpu"), get_mod_count(c, "xalu"),
+                get_mod_count(c, "bitop"));
+        if (!has_eth) fprintf(cf, " -N none");
+        if (c->emu_threads != 1) {
+            fprintf(cf, " -j %d", c->emu_threads);
+            if (c->emu_quantum != 1024) fprintf(cf, " --quantum %d", c->emu_quantum);
+        }
+        if (has_disp) fprintf(cf, " -G");
+        fprintf(cf, "\n");
         fclose(cf);
     }
     printf("Wrote %s%s%s\n", svh_path, conf_path ? " and " : "", conf_path ? conf_path : "");
@@ -925,6 +977,7 @@ static void run_interactive(const Catalog *cat, SocConfig *c,
         printf("    [b] Board preset     [x] Toggle 32/64b    [c] Set cores       [e] Set core mix\n");
         printf("    [a] Autofit standard cores (resets mix)\n");
         printf("    [l] LRAM words       [s] SHRAM words      [u] Cycle MUL mode  [f] Toggle FPU CDC\n");
+        printf("    [d] Cycle FB bpp     [r] Cycle boot mode  [j] Emu threads     [k] Emu quantum\n");
         printf("    [m] List all mods    [n] Add custom mod   [o] Load TOML       [v] Save TOML\n");
         printf("    [p] Compare boards   [w] Write RTL/conf   [q] Quit\n");
         printf("  > ");
@@ -967,7 +1020,21 @@ static void run_interactive(const Catalog *cat, SocConfig *c,
             }
         } else if (cmd == 'u') c->mul_mode = (c->mul_mode + 1) % 3;
         else if (cmd == 'f') c->fpu_half_clk = !c->fpu_half_clk;
-        else if (cmd == 'm') {
+        else if (cmd == 'd') c->fb_bpp = (c->fb_bpp == 8) ? 16 : (c->fb_bpp == 16 ? 24 : 8);
+        else if (cmd == 'r') c->boot_mode = (c->boot_mode + 1) % 3;
+        else if (cmd == 'j') {
+            printf("  Emulator host threads (1=seq, 0=auto, N): "); fflush(stdout);
+            if (read_line(buf, sizeof(buf))) {
+                int v = atoi(buf);
+                c->emu_threads = (v < 0) ? 0 : v;
+            }
+        } else if (cmd == 'k') {
+            printf("  Emulator sync quantum (ticks >= 1): "); fflush(stdout);
+            if (read_line(buf, sizeof(buf))) {
+                int v = atoi(buf);
+                if (v >= 1) c->emu_quantum = v;
+            }
+        } else if (cmd == 'm') {
             list_mods(c);
             printf("\n  Press Enter to continue..."); fflush(stdout);
             read_line(buf, sizeof(buf));
@@ -1005,6 +1072,8 @@ static void usage(void) {
            "  --fpu-half-clk / --fpu-sync  Run FPU on /2 CDC clock or sys_clk\n"
            "  --boot <uart|standalone|image>  Boot mode (UART-only, Stage-1 SD ROM, or baked OS)\n"
            "  --fb-bpp <8|16|24>           Framebuffer color depth (8=48KB, 16=96KB, 24=144KB BRAM)\n"
+           "  --emu-threads <N>            Emulator host threads (1=seq, 0=auto, N)\n"
+           "  --emu-quantum <ticks>        Emulator parallel sync quantum (default: 1024)\n"
            "  --custom <spec>              Add custom module (name:qty:lut4:dsp:bram_kb[:tile_hex])\n"
            "  --compare                    Compare autofit capacity across all boards\n"
            "  --json                       Print machine-readable JSON summary\n"
@@ -1080,6 +1149,15 @@ int main(int argc, char **argv) {
             int bpp = atoi(argv[++i]);
             if (bpp != 8 && bpp != 16 && bpp != 24) { fprintf(stderr, "fb-bpp must be 8, 16, or 24\n"); return 1; }
             cfg.fb_bpp = bpp;
+        }
+        else if (!strcmp(a, "--emu-threads") && i + 1 < argc) {
+            int t = atoi(argv[++i]);
+            cfg.emu_threads = (t < 0) ? 0 : t;
+        }
+        else if (!strcmp(a, "--emu-quantum") && i + 1 < argc) {
+            int q = atoi(argv[++i]);
+            if (q < 1) { fprintf(stderr, "emu-quantum must be >= 1\n"); return 1; }
+            cfg.emu_quantum = q;
         }
         else if (!strcmp(a, "--custom") && i + 1 < argc) {
             if (add_custom_mod_spec(&cfg, argv[++i]) != 0) return 1;

@@ -23,6 +23,7 @@ uart       = 1
 dma        = 2
 div        = 1
 fpu        = 1
+bitop      = 1
 vga        = 1
 ps2        = 1
 qspi-psram = 1

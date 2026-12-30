@@ -35,6 +35,8 @@ The emulator is ISA-functional: `mayn_core` and `mayn_core_small` execute identi
 | Flag | Description |
 |---|---|
 | `-n <cores>` | Number of cores (1..64, default 2) |
+| `-j <threads>` | Host threads for optional parallel core execution (default 1 = sequential, 0 = auto-detect host CPUs, clamped to `n_cores`) |
+| `--quantum <ticks>` | Ticks per synchronization epoch in parallel mode (default 1024) |
 | `-b <mailboxes>` | Number of FIFO mailboxes (`0x200+`, default 4) |
 | `-D <divs>` / `-F <fpus>` / `-A <xalus>` | Multi-instance Dividers (`0x600+`), FPUs (`0x700+`), Extra Shared ALUs (`0xA00+`) |
 | `--cfg <soc.conf>` | Load core & tile counts directly from `mayn_cfg --write` (`build/mayn_soc.conf`) |

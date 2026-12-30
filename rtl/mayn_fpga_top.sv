@@ -11,9 +11,11 @@
 `define MAYN_CFG_LOCAL_WORDS    4096
 `define MAYN_CFG_SHRAM_WORDS    4096
 `define MAYN_CFG_HAS_DMA        1'b1
+`define MAYN_CFG_N_DMA          1
 `define MAYN_CFG_N_DIV          1
 `define MAYN_CFG_N_FPU          1
 `define MAYN_CFG_N_XALU         0
+`define MAYN_CFG_N_BITOP        1
 `define MAYN_CFG_SMALL_CORE_MASK 0
 `define MAYN_CFG_HAS_LOCAL_MUL  1'b1
 `define MAYN_CFG_PIPE_LOCAL_MUL 1'b0
@@ -22,6 +24,7 @@
 `define MAYN_CFG_FB_COLOR_BITS  8
 `define MAYN_CFG_HAS_PS2        1'b1
 `define MAYN_CFG_HAS_SD         1'b1
+`define MAYN_CFG_HAS_ETH        1'b0
 `define MAYN_CFG_BOOT_HEX       ""
 `define MAYN_CFG_WORKER_HEX     ""
 `define MAYN_CFG_CLK_HZ         100_000_000
@@ -34,9 +37,11 @@ module mayn_fpga_top #(
     parameter int LOCAL_WORDS    = `MAYN_CFG_LOCAL_WORDS,
     parameter int SHRAM_WORDS    = `MAYN_CFG_SHRAM_WORDS,
     parameter bit HAS_DMA        = `MAYN_CFG_HAS_DMA,
+    parameter int N_DMA          = `MAYN_CFG_N_DMA,
     parameter int N_DIV          = `MAYN_CFG_N_DIV,
     parameter int N_FPU          = `MAYN_CFG_N_FPU,
     parameter int N_XALU         = `MAYN_CFG_N_XALU,
+    parameter int N_BITOP        = `MAYN_CFG_N_BITOP,
     parameter logic [N_CORES-1:0] SMALL_CORE_MASK = N_CORES'(`MAYN_CFG_SMALL_CORE_MASK),
     parameter bit HAS_LOCAL_MUL  = `MAYN_CFG_HAS_LOCAL_MUL,
     parameter bit PIPE_LOCAL_MUL = `MAYN_CFG_PIPE_LOCAL_MUL,
@@ -45,6 +50,7 @@ module mayn_fpga_top #(
     parameter int FB_COLOR_BITS  = `MAYN_CFG_FB_COLOR_BITS,
     parameter bit HAS_PS2        = `MAYN_CFG_HAS_PS2,
     parameter bit HAS_SD         = `MAYN_CFG_HAS_SD,
+    parameter bit HAS_ETH        = `MAYN_CFG_HAS_ETH,
     parameter     BOOT_HEX       = `MAYN_CFG_BOOT_HEX,
     parameter     WORKER_HEX     = `MAYN_CFG_WORKER_HEX,
     parameter int CLK_HZ         = `MAYN_CFG_CLK_HZ,
@@ -113,9 +119,11 @@ module mayn_fpga_top #(
         .LOCAL_WORDS    (LOCAL_WORDS),
         .SHRAM_WORDS    (SHRAM_WORDS),
         .HAS_DMA        (HAS_DMA),
+        .N_DMA          (N_DMA),
         .N_DIV          (N_DIV),
         .N_FPU          (N_FPU),
         .N_XALU         (N_XALU),
+        .N_BITOP        (N_BITOP),
         .SMALL_CORE_MASK(SMALL_CORE_MASK),
         .HAS_LOCAL_MUL  (HAS_LOCAL_MUL),
         .PIPE_LOCAL_MUL (PIPE_LOCAL_MUL),
@@ -124,6 +132,7 @@ module mayn_fpga_top #(
         .FB_COLOR_BITS  (FB_COLOR_BITS),
         .HAS_PS2        (HAS_PS2),
         .HAS_SD         (HAS_SD),
+        .HAS_ETH        (HAS_ETH),
         .BOOT_HEX       (BOOT_HEX),
         .WORKER_HEX     (WORKER_HEX)
     ) u_soc (

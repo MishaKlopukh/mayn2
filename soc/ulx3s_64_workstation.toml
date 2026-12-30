@@ -17,6 +17,7 @@ dma       = 2
 div       = 2
 fpu       = 4
 xalu      = 4
+bitop     = 1
 sd-spi    = 1
 hdmi      = 1
 usb-hid   = 1
