@@ -2,12 +2,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <errno.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <termios.h>
 
 static struct termios g_orig_termios;
 static int g_tty_raw = 0;
 static int g_tty_atexit = 0;
+static int g_stdin_eof = 0;
 
 static void tty_restore(void) {
     if (g_tty_raw && isatty(STDIN_FILENO)) {
@@ -26,8 +29,8 @@ static void tty_set_raw(int enable) {
                     g_tty_atexit = 1;
                 }
                 struct termios raw = g_orig_termios;
-                raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG);
-                raw.c_iflag &= ~(tcflag_t)(IXON | ICRNL);
+                raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG | IEXTEN);
+                raw.c_iflag &= ~(tcflag_t)(IXON | ICRNL | BRKINT | INPCK | ISTRIP);
                 raw.c_cc[VMIN] = 1;
                 raw.c_cc[VTIME] = 0;
                 if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0) {
@@ -41,7 +44,7 @@ static void tty_set_raw(int enable) {
 }
 
 static int stdin_has_data(void) {
-    if (feof(stdin)) return 1;
+    if (g_stdin_eof) return 1;
     fd_set rfds;
     FD_ZERO(&rfds);
     FD_SET(STDIN_FILENO, &rfds);
@@ -54,18 +57,36 @@ static int stdin_has_data(void) {
 bus_status_t mod_uart_read(mayn_word_t offset, mayn_word_t *val) {
     switch (offset) {
         case 0x01: {
-            int c = getchar();
-            if (c == EOF) {
+            unsigned char ch = 0;
+            ssize_t n;
+            do {
+                n = read(STDIN_FILENO, &ch, 1);
+            } while (n < 0 && errno == EINTR);
+            if (n <= 0) {
+                g_stdin_eof = 1;
                 *val = 0; /* EOF / EOT lets OS exit cleanly on piped input */
                 return BUS_OK;
             }
-            *val = (mayn_word_t)(unsigned char)c;
+            *val = (mayn_word_t)ch;
             return BUS_OK;
         }
         case 0x02:
             /* bit0 = rx_ready, bit1 = host stdin is interactive TTY */
             *val = (stdin_has_data() ? 1 : 0) | (isatty(STDIN_FILENO) ? 2 : 0);
             return BUS_OK;
+        case 0x04: {
+            struct winsize ws;
+            if ((isatty(STDOUT_FILENO) && ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) ||
+                (isatty(STDIN_FILENO)  && ioctl(STDIN_FILENO,  TIOCGWINSZ, &ws) == 0)) {
+                if (ws.ws_row > 0 && ws.ws_col > 0) {
+                    *val = (((mayn_word_t)ws.ws_row & 0xFFFF) << 16) |
+                           ((mayn_word_t)ws.ws_col & 0xFFFF);
+                    return BUS_OK;
+                }
+            }
+            *val = 0;
+            return BUS_OK;
+        }
         default:
             *val = 0;
             return BUS_OK;

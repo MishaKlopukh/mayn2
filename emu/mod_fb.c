@@ -199,11 +199,21 @@ void mod_fb_poll(mod_fb_t *fb) {
             else if (sym == SDLK_DOWN) code = 0x101;
             else if (sym == SDLK_LEFT) code = 0x102;
             else if (sym == SDLK_RIGHT) code = 0x103;
+            else if (sym == SDLK_HOME) code = 0x104;
+            else if (sym == SDLK_END) code = 0x105;
+            else if (sym == SDLK_DELETE) code = 0x106;
+            else if (sym == SDLK_PAGEUP) code = 0x107;
+            else if (sym == SDLK_PAGEDOWN) code = 0x108;
             else if (sym == SDLK_RETURN || sym == SDLK_KP_ENTER) code = 10;
             else if (sym == SDLK_BACKSPACE) code = 8;
             else if (sym == SDLK_TAB) code = 9;
             else if (sym == SDLK_ESCAPE) code = 27;
             else if ((e.key.keysym.mod & KMOD_CTRL) && sym >= 'a' && sym <= 'z') code = (uint32_t)(sym - 'a' + 1);
+            else if ((e.key.keysym.mod & KMOD_CTRL) && sym == SDLK_LEFTBRACKET) code = 27;
+            else if ((e.key.keysym.mod & KMOD_CTRL) && sym == SDLK_BACKSLASH) code = 28;
+            else if ((e.key.keysym.mod & KMOD_CTRL) && sym == SDLK_RIGHTBRACKET) code = 29;
+            else if ((e.key.keysym.mod & KMOD_CTRL) && sym == SDLK_6) code = 30;
+            else if ((e.key.keysym.mod & KMOD_CTRL) && sym == SDLK_MINUS) code = 31;
             if (code != 0) mod_input_push(fb->input, ((uint32_t)EV_KEY_DOWN << 24) | code);
         } else if (e.type == SDL_MOUSEMOTION) {
             int sc = fb->sdl_scale > 0 ? fb->sdl_scale : 1;
