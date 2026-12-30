@@ -25,6 +25,7 @@ module mayn_mp_soc #(
     parameter int FB_COLOR_BITS  = 8,
     parameter bit HAS_PS2        = 1'b1,
     parameter bit HAS_SD         = 1'b1,
+    parameter bit HAS_ETH        = 1'b1,
     parameter bit SIM_BLK        = 1'b0,
     parameter     BOOT_HEX       = "",
     parameter     WORKER_HEX     = ""
@@ -115,8 +116,8 @@ module mayn_mp_soc #(
     localparam int N_XA_A  = (N_XALU > 0) ? N_XALU : 1;
     logic [CIDW-1:0] rr_ptr;
 
-    logic               sram_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v, sys_gnt_v;
-    logic [CIDW-1:0]    sram_gnt_id, shuart_gnt_id, sd_gnt_id, fb_gnt_id, ps2_gnt_id, sys_gnt_id;
+    logic               sram_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v, eth_gnt_v, sys_gnt_v;
+    logic [CIDW-1:0]    sram_gnt_id, shuart_gnt_id, sd_gnt_id, fb_gnt_id, ps2_gnt_id, eth_gnt_id, sys_gnt_id;
     logic [N_DMA_A-1:0] dma_gnt_v;
     logic [CIDW-1:0]    dma_gnt_id  [0:N_DMA_A-1];
     logic [N_MB_A-1:0]  mb_gnt_v;
@@ -525,6 +526,7 @@ module mayn_mp_soc #(
         sd_gnt_v     = 1'b0; sd_gnt_id     = '0;
         fb_gnt_v     = 1'b0; fb_gnt_id     = '0;
         ps2_gnt_v    = 1'b0; ps2_gnt_id    = '0;
+        eth_gnt_v    = 1'b0; eth_gnt_id    = '0;
         sys_gnt_v    = 1'b0; sys_gnt_id    = '0;
         for (int m0 = 0; m0 < N_MB_A; m0++)  begin mb_gnt_v[m0]   = 1'b0; mb_gnt_id[m0]   = '0; end
         for (int dm0 = 0; dm0 < N_DMA_A; dm0++) begin dma_gnt_v[dm0] = 1'b0; dma_gnt_id[dm0] = '0; end
@@ -547,6 +549,7 @@ module mayn_mp_soc #(
                 end
                 if (!fb_gnt_v     && rem_tile[idx] == 12'h800) begin fb_gnt_v     = 1'b1; fb_gnt_id     = idx; end
                 if (!ps2_gnt_v    && rem_tile[idx] == 12'h900) begin ps2_gnt_v    = 1'b1; ps2_gnt_id    = idx; end
+                if (!eth_gnt_v    && rem_tile[idx] == 12'hC00) begin eth_gnt_v    = 1'b1; eth_gnt_id    = idx; end
                 if (!sys_gnt_v    && rem_tile[idx] == 12'h380) begin sys_gnt_v    = 1'b1; sys_gnt_id    = idx; end
                 for (int m1 = 0; m1 < N_MBOX; m1++) begin
                     if (!mb_gnt_v[m1] && rem_tile[idx] == 12'(12'h200 + m1)) begin
@@ -764,8 +767,8 @@ module mayn_mp_soc #(
     endgenerate
 
     // PC Peripherals: MicroSD SPI (Tile 0x400), Display FB (Tile 0x800), PS/2 HID (Tile 0x900)
-    logic [XLEN-1:0] sd_rdata, fb_rdata, ps2_rdata;
-    logic            sd_ready, fb_ready, ps2_ready;
+    logic [XLEN-1:0] sd_rdata, fb_rdata, ps2_rdata, eth_rdata;
+    logic            sd_ready, fb_ready, ps2_ready, eth_ready;
 
     generate
         if (SIM_BLK) begin : gen_sim_blk
@@ -864,6 +867,22 @@ module mayn_mp_soc #(
             assign ps2_rdata = '0;
             assign ps2_ready = 1'b1;
         end
+
+        if (HAS_ETH) begin : gen_eth
+            mayn_eth #(.XLEN(XLEN)) u_eth (
+                .clk    (clk),
+                .rst_n  (rst_n),
+                .req    (eth_gnt_v),
+                .we     (rem_we[eth_gnt_id]),
+                .offset (rem_offset[eth_gnt_id][10:0]),
+                .wdata  (rem_wdata[eth_gnt_id]),
+                .rdata  (eth_rdata),
+                .ready  (eth_ready)
+            );
+        end else begin : gen_no_eth
+            assign eth_rdata = '0;
+            assign eth_ready = 1'b1;
+        end
     endgenerate
 
     // Shared UART (Tile 0x300)
@@ -877,7 +896,7 @@ module mayn_mp_soc #(
     // selected directly by address, so discovery has no selector races.
     localparam int RESOURCE_COUNT = N_CORES + 2 + N_MBOX + (HAS_SD ? 1 : 0) +
                                     N_DMA + N_DIV + N_FPU +
-                                    (HAS_FB ? 1 : 0) + (HAS_PS2 ? 1 : 0) + N_XALU;
+                                    (HAS_FB ? 1 : 0) + (HAS_PS2 ? 1 : 0) + N_XALU + (HAS_ETH ? 1 : 0);
     logic [XLEN-1:0] sys_rdata;
     always_comb begin
         int ri, rf, cursor;
@@ -921,6 +940,10 @@ module mayn_mp_soc #(
             cursor += 1;
         end
         if (ri >= cursor && ri < cursor + N_XALU) begin rclass = 16'h000B; rinst = 16'(ri-cursor); rtile = 16'(2560 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h1; end
+        cursor += N_XALU;
+        if (HAS_ETH) begin
+            if (ri == cursor) begin rclass = 16'h000C; rtile = 16'h0C00; rcaps = 32'h4; rpolicy = 32'h4; rcapacity = XLEN'(1536); end
+        end
 
         if (sys_offset < 16'h0100) begin
             case (sys_offset)
@@ -967,6 +990,9 @@ module mayn_mp_soc #(
             end else if (ps2_gnt_v && (int'(ps2_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = ps2_rdata;
                 rem_ready_c[c2] = ps2_ready;
+            end else if (eth_gnt_v && (int'(eth_gnt_id) == c2)) begin
+                rem_rdata_c[c2] = eth_rdata;
+                rem_ready_c[c2] = eth_ready;
             end else if (shuart_gnt_v && (int'(shuart_gnt_id) == c2)) begin
                 rem_rdata_c[c2] = '0;
                 rem_ready_c[c2] = 1'b1;

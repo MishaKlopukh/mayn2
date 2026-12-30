@@ -3,6 +3,7 @@
 #include "mod_blk.h"
 #include "mod_div.h"
 #include "mod_dma.h"
+#include "mod_eth.h"
 #include "mod_fb.h"
 #include "mod_fpu.h"
 #include "mod_input.h"
@@ -30,6 +31,7 @@
 #define TILE_FB             0x800
 #define TILE_INPUT          0x900
 #define TILE_XALU_BASE      0xA00
+#define TILE_ETH            0xC00
 
 typedef struct {
     mayn_word_t vec;
@@ -76,12 +78,14 @@ typedef struct {
     uint32_t      n_xalus;
     mod_input_t   input;
     mod_fb_t      fb;
+    mod_eth_t     eth;
+    uint32_t      has_eth;
     mayn_word_t   win_size;
 } soc_t;
 
 static uint32_t resource_count(const soc_t *soc) {
     return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
-           1 + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus;
+           1 + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus + soc->has_eth;
 }
 
 static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
@@ -114,6 +118,7 @@ static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
     RANGE_DESC(1, 9, TILE_FB, 0, 4, ((uint32_t)soc->fb.width | ((uint32_t)soc->fb.height << 16)));
     RANGE_DESC(1, 10, TILE_INPUT, 4, 4, 0);
     RANGE_DESC(soc->n_xalus, 11, TILE_XALU_BASE, 1, 1, 0);
+    RANGE_DESC(soc->has_eth, 12, TILE_ETH, 4, 4, 1536);
 #undef RANGE_DESC
 }
 
@@ -197,6 +202,9 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     }
     if (tile == TILE_INPUT) {
         return mod_input_read(&soc->input, offset, val);
+    }
+    if (tile == TILE_ETH && soc->has_eth) {
+        return mod_eth_read(&soc->eth, offset, val);
     }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
@@ -288,6 +296,9 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     }
     if (tile == TILE_INPUT) {
         return mod_input_write(&soc->input, offset, val);
+    }
+    if (tile == TILE_ETH && soc->has_eth) {
+        return mod_eth_write(&soc->eth, offset, val);
     }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
@@ -420,6 +431,7 @@ static void usage(const char *prog) {
             "  -w <win_size>     Muxer window size in words (default 65536)\n"
             "  -c <id>:<file>    Load binary into specific core\n"
             "  -B <disk.img>     Attach persistent block device (tile 0x400)\n"
+            "  -N <mode>         Ethernet backend (nat|loopback|udp:lport:host:rport|none)\n"
             "  -G                Open live SDL2 display window (tile 0x800/0x900)\n"
             "  --fb-out <f.ppm>  Save rendered framebuffer to PPM on exit\n"
             "  --max-cycles <N>  Stop after N ticks (0 = unlimited)\n"
@@ -453,6 +465,7 @@ int main(int argc, char **argv) {
     const char *core_bins[MAX_CORES] = {0};
     const char *blk_paths[MAX_COMP_TILES] = {0};
     const char *fb_out_path = NULL;
+    const char *net_mode = "nat";
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) n_cores = (uint32_t)strtoul(argv[++i], NULL, 0);
@@ -484,6 +497,7 @@ int main(int argc, char **argv) {
             if (n_blks < MAX_COMP_TILES) blk_paths[n_blks++] = argv[++i];
             else i++;
         }
+        else if (strcmp(argv[i], "-N") == 0 && i + 1 < argc) net_mode = argv[++i];
         else if (strcmp(argv[i], "-G") == 0) gui = 1;
         else if (strcmp(argv[i], "--fb-out") == 0 && i + 1 < argc) fb_out_path = argv[++i];
         else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
@@ -529,6 +543,12 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < n_xalus; i++) mod_alu_init(&soc->xalus[i]);
     mod_input_init(&soc->input);
     mod_fb_init(&soc->fb, gui, fb_out_path, &soc->input);
+    if (strcmp(net_mode, "none") == 0) {
+        soc->has_eth = 0;
+    } else {
+        soc->has_eth = 1;
+        mod_eth_init(&soc->eth, net_mode);
+    }
 
     if (mod_sram_init(&soc->shared_sram, shared_cells) != 0) {
         perror("shared_sram");
@@ -577,6 +597,7 @@ int main(int argc, char **argv) {
     for (;;) {
         int active = 0;
         if (gui && (ticks & 4095) == 0) mod_fb_poll(&soc->fb);
+        if (soc->has_eth && (ticks & 255) == 0) mod_eth_poll(&soc->eth);
         for (uint32_t d = 0; d < soc->n_dmas; d++) {
             mod_dma_tick(&soc->dmas[d], soc,
                          (dma_tile_read_fn)route_tile_read,
@@ -635,6 +656,7 @@ int main(int argc, char **argv) {
     }
 
     for (uint32_t i = 0; i < n_cores; i++) free(soc->tiles[i].local_ram);
+    if (soc->has_eth) mod_eth_close(&soc->eth);
     mod_fb_close(&soc->fb);
     for (uint32_t i = 0; i < soc->n_blks; i++) mod_blk_close(&soc->blks[i]);
     mod_sram_free(&soc->shared_sram);
