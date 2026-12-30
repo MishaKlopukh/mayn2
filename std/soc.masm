@@ -133,3 +133,36 @@
 .macro PUTC ch
     ch ~> UART_TX
 .endm
+
+// Bit-Manipulation & Crypto Primitives Tile (0xD00..0xD07)
+.const TILE_BITOP      0xD00
+.const BITOP_A         0x00
+.const BITOP_B         0x01
+.const BITOP_C         0x02
+.const BITOP_CAPS      0x03
+.const BITOP_ROTL32    0x04
+.const BITOP_ROTR32    0x05
+.const BITOP_ROTL      0x06
+.const BITOP_ROTR      0x07
+.const BITOP_BSWAP32   0x08
+.const BITOP_BSWAP     0x09
+.const BITOP_BITREV    0x0A
+.const BITOP_CLZ       0x0B
+.const BITOP_CTZ       0x0C
+.const BITOP_POPCNT    0x0D
+.const BITOP_MULHU     0x0E
+.const BITOP_MULH      0x0F
+.const BITOP_CLMUL     0x10
+.const BITOP_CLMULH    0x11
+.const BITOP_SHA256_SIG0 0x12
+.const BITOP_SHA256_SIG1 0x13
+.const BITOP_SHA256_SUM0 0x14
+.const BITOP_SHA256_SUM1 0x15
+.const BITOP_SHA256_CH   0x16
+.const BITOP_SHA256_MAJ  0x17
+.const BITOP_ANDN      0x18
+.const BITOP_CT_SEL    0x19
+.const BITOP_ADC_SUM   0x1A
+.const BITOP_ADC_CARRY 0x1B
+.const BITOP_AES_SBOX  0x1C
+.const BITOP_AES_MIXCOL 0x1D

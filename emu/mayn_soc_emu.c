@@ -1,5 +1,6 @@
 #include "mayn_core.h"
 #include "mod_alu.h"
+#include "mod_bitop.h"
 #include "mod_blk.h"
 #include "mod_div.h"
 #include "mod_dma.h"
@@ -32,6 +33,7 @@
 #define TILE_INPUT          0x900
 #define TILE_XALU_BASE      0xA00
 #define TILE_ETH            0xC00
+#define TILE_BITOP_BASE     0xD00
 
 typedef struct {
     mayn_word_t vec;
@@ -76,6 +78,8 @@ typedef struct {
     uint32_t      n_fpus;
     mod_alu_t     xalus[MAX_COMP_TILES];
     uint32_t      n_xalus;
+    mod_bitop_t   bitops[MAX_COMP_TILES];
+    uint32_t      n_bitops;
     mod_input_t   input;
     mod_fb_t      fb;
     mod_eth_t     eth;
@@ -85,7 +89,8 @@ typedef struct {
 
 static uint32_t resource_count(const soc_t *soc) {
     return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
-           1 + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus + soc->has_eth;
+           1 + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus + soc->has_eth +
+           soc->n_bitops;
 }
 
 static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
@@ -119,6 +124,7 @@ static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
     RANGE_DESC(1, 10, TILE_INPUT, 4, 4, 0);
     RANGE_DESC(soc->n_xalus, 11, TILE_XALU_BASE, 1, 1, 0);
     RANGE_DESC(soc->has_eth, 12, TILE_ETH, 4, 4, 1536);
+    RANGE_DESC(soc->n_bitops, 13, TILE_BITOP_BASE, (MAYN_BITS == 64) ? 0x1F : 0x0F, 1, 0);
 #undef RANGE_DESC
 }
 
@@ -205,6 +211,9 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
     }
     if (tile == TILE_ETH && soc->has_eth) {
         return mod_eth_read(&soc->eth, offset, val);
+    }
+    if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
+        return mod_bitop_read(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
     }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
@@ -299,6 +308,9 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
     }
     if (tile == TILE_ETH && soc->has_eth) {
         return mod_eth_write(&soc->eth, offset, val);
+    }
+    if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
+        return mod_bitop_write(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
     }
     if (tile < soc->n_cores) {
         core_tile_t *t = &soc->tiles[tile];
@@ -449,6 +461,7 @@ int main(int argc, char **argv) {
     uint32_t n_divs = 1;
     uint32_t n_fpus = 1;
     uint32_t n_xalus = 0;
+    uint32_t n_bitops = 1;
     uint64_t small_core_mask = 0;
 #if MAYN_BITS == 32
     mayn_word_t local_cells = 65536;
@@ -474,6 +487,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "-D") == 0 && i + 1 < argc) n_divs = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-F") == 0 && i + 1 < argc) n_fpus = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-A") == 0 && i + 1 < argc) n_xalus = (uint32_t)strtoul(argv[++i], NULL, 0);
+        else if (strcmp(argv[i], "-K") == 0 && i + 1 < argc) n_bitops = (uint32_t)strtoul(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "--cfg") == 0 && i + 1 < argc) {
             FILE *cf = fopen(argv[++i], "r");
             if (!cf) { perror(argv[i]); return 1; }
@@ -487,6 +501,7 @@ int main(int argc, char **argv) {
                 else if (sscanf(ln, "MOD_div=%lu", &v) == 1) n_divs = (uint32_t)v;
                 else if (sscanf(ln, "MOD_fpu=%lu", &v) == 1) n_fpus = (uint32_t)v;
                 else if (sscanf(ln, "MOD_xalu=%lu", &v) == 1) n_xalus = (uint32_t)v;
+                else if (sscanf(ln, "MOD_bitop=%lu", &v) == 1) n_bitops = (uint32_t)v;
             }
             fclose(cf);
         }
@@ -535,12 +550,15 @@ int main(int argc, char **argv) {
     if (n_divs > MAX_COMP_TILES) n_divs = MAX_COMP_TILES;
     if (n_fpus > MAX_COMP_TILES) n_fpus = MAX_COMP_TILES;
     if (n_xalus > MAX_COMP_TILES) n_xalus = MAX_COMP_TILES;
+    if (n_bitops > MAX_COMP_TILES) n_bitops = MAX_COMP_TILES;
     soc->n_divs = n_divs;
     soc->n_fpus = n_fpus;
     soc->n_xalus = n_xalus;
+    soc->n_bitops = n_bitops;
     for (uint32_t i = 0; i < n_divs; i++) mod_div_init(&soc->divs[i]);
     for (uint32_t i = 0; i < n_fpus; i++) mod_fpu_init(&soc->fpus[i]);
     for (uint32_t i = 0; i < n_xalus; i++) mod_alu_init(&soc->xalus[i]);
+    for (uint32_t i = 0; i < n_bitops; i++) mod_bitop_init(&soc->bitops[i]);
     mod_input_init(&soc->input);
     mod_fb_init(&soc->fb, gui, fb_out_path, &soc->input);
     if (strcmp(net_mode, "none") == 0) {

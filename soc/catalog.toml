@@ -210,6 +210,23 @@ xc7_dsp32   = 3
 xc7_dsp64   = 10
 default_qty = 0
 
+[[module]]
+id          = "bitop"
+desc        = "Bit-Manip & Crypto Primitives Tile"
+category    = "rtl"
+tile_base   = 0xD00
+ecp5_lut32  = 920
+ecp5_lut64  = 1480
+xc7_lut32   = 580
+xc7_lut64   = 940
+ff32        = 96
+ff64        = 192
+ecp5_dsp32  = 4
+ecp5_dsp64  = 16
+xc7_dsp32   = 4
+xc7_dsp64   = 16
+default_qty = 1
+
 # ============================================================================
 # PC I/O & Memory Peripheral Tiles (Measured Yosys for RTL modules)
 # ============================================================================
@@ -434,7 +451,7 @@ xc7_bram_kb  = 8
 id           = "aes-sha"
 desc         = "AES-256 + SHA-256 Crypto Tile"
 category     = "accel"
-tile_base    = 0xD00
+tile_base    = 0xD80
 ecp5_lut32   = 2600
 ecp5_lut64   = 2600
 xc7_lut32    = 1550

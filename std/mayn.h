@@ -45,6 +45,39 @@
 #define TILE_INPUT        0x900
 #define TILE_XALU0        0xA00
 #define TILE_ETH          0xC00
+#define TILE_BITOP        0xD00
+
+/* BITOP/Crypto tile register offsets (32-word aperture, fits one Compact Portal) */
+#define BITOP_A           0x00
+#define BITOP_B           0x01
+#define BITOP_C           0x02
+#define BITOP_CAPS        0x03
+#define BITOP_ROTL32      0x04
+#define BITOP_ROTR32      0x05
+#define BITOP_ROTL        0x06
+#define BITOP_ROTR        0x07
+#define BITOP_BSWAP32     0x08
+#define BITOP_BSWAP       0x09
+#define BITOP_BITREV      0x0A
+#define BITOP_CLZ         0x0B
+#define BITOP_CTZ         0x0C
+#define BITOP_POPCNT      0x0D
+#define BITOP_MULHU       0x0E
+#define BITOP_MULH        0x0F
+#define BITOP_CLMUL       0x10
+#define BITOP_CLMULH      0x11
+#define BITOP_SHA256_SIG0 0x12
+#define BITOP_SHA256_SIG1 0x13
+#define BITOP_SHA256_SUM0 0x14
+#define BITOP_SHA256_SUM1 0x15
+#define BITOP_SHA256_CH   0x16
+#define BITOP_SHA256_MAJ  0x17
+#define BITOP_ANDN        0x18
+#define BITOP_CT_SEL      0x19
+#define BITOP_ADC_SUM     0x1A
+#define BITOP_ADC_CARRY   0x1B
+#define BITOP_AES_SBOX    0x1C
+#define BITOP_AES_MIXCOL  0x1D
 
 /* Architecture-scaled Muxer windows. */
 #ifdef __MAYN32__
@@ -108,6 +141,7 @@ static void portal_unmap(int p) {
 #define MAYN_RES_INPUT    0x000A
 #define MAYN_RES_XALU     0x000B
 #define MAYN_RES_NET      0x000C
+#define MAYN_RES_BITOP    0x000D
 #define MAYN_RES_VENDOR_BASE 0x8000
 
 #define MAYN_RES_EXCLUSIVE 1
