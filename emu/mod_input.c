@@ -14,6 +14,13 @@ void mod_input_push(mod_input_t *in, uint32_t ev) {
         if (type == EV_MOUSE_DOWN && btn > 0 && btn <= 8) in->mouse_btn |= (1u << (btn - 1));
         if (type == EV_MOUSE_UP   && btn > 0 && btn <= 8) in->mouse_btn &= ~(1u << (btn - 1));
     }
+    if (type == EV_MOUSE_MOVE && in->count > 0) {
+        int last = (in->tail + INPUT_FIFO_CAP - 1) % INPUT_FIFO_CAP;
+        if (((in->fifo[last] >> 24) & 0xFF) == EV_MOUSE_MOVE) {
+            in->fifo[last] = ev;
+            return;
+        }
+    }
     if (in->count >= INPUT_FIFO_CAP) return;
     in->fifo[in->tail] = ev;
     in->tail = (in->tail + 1) % INPUT_FIFO_CAP;

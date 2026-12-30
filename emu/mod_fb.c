@@ -126,6 +126,7 @@ void mod_fb_set_mode(mod_fb_t *fb, int32_t w, int32_t h) {
     fb->width  = w;
     fb->height = h;
     fb->sdl_scale = fb_pick_scale(w, h);
+    fb->dirty = 1;
 
 #ifdef MAYN_SDL2
     if (fb->sdl_win && fb->sdl_ren) {
@@ -248,11 +249,12 @@ void mod_fb_poll(mod_fb_t *fb) {
 static void fb_present(mod_fb_t *fb) {
     fb->frame_count++;
 #ifdef MAYN_SDL2
-    if (fb->sdl_ren && fb->sdl_tex && fb->pixels) {
+    if (fb->dirty && fb->sdl_ren && fb->sdl_tex && fb->pixels) {
         SDL_UpdateTexture((SDL_Texture *)fb->sdl_tex, NULL, fb->pixels, fb->width * (int)sizeof(uint32_t));
         SDL_RenderClear((SDL_Renderer *)fb->sdl_ren);
         SDL_RenderCopy((SDL_Renderer *)fb->sdl_ren, (SDL_Texture *)fb->sdl_tex, NULL, NULL);
         SDL_RenderPresent((SDL_Renderer *)fb->sdl_ren);
+        fb->dirty = 0;
     }
 #endif
     mod_fb_poll(fb);
@@ -266,11 +268,13 @@ static void fb_fill_rect(mod_fb_t *fb, int32_t x, int32_t y, int32_t w, int32_t 
     int32_t y1 = y + h;
     if (x1 > fb->width)  x1 = fb->width;
     if (y1 > fb->height) y1 = fb->height;
+    if (x0 >= x1 || y0 >= y1) return;
     uint32_t px = 0xFF000000u | (col & 0x00FFFFFFu);
     for (int32_t yy = y0; yy < y1; yy++) {
         uint32_t *row = &fb->pixels[yy * fb->width];
         for (int32_t xx = x0; xx < x1; xx++) row[xx] = px;
     }
+    fb->dirty = 1;
 }
 
 static void fb_draw_char(mod_fb_t *fb, int32_t x, int32_t y, uint32_t ch) {
@@ -294,6 +298,7 @@ static void fb_draw_char(mod_fb_t *fb, int32_t x, int32_t y, uint32_t ch) {
             }
         }
     }
+    fb->dirty = 1;
 }
 
 void mod_fb_save_ppm(const mod_fb_t *fb, const char *path) {
@@ -355,6 +360,7 @@ bus_status_t mod_fb_write(mod_fb_t *fb, mayn_word_t offset, mayn_word_t val) {
     uint64_t npix = (uint64_t)fb->width * (uint64_t)fb->height;
     if (fb->pixels && offset >= FB_VRAM_BASE && (uint64_t)(offset - FB_VRAM_BASE) < npix) {
         fb->pixels[offset - FB_VRAM_BASE] = 0xFF000000u | ((uint32_t)val & 0x00FFFFFFu);
+        fb->dirty = 1;
         return BUS_OK;
     }
     switch (offset) {

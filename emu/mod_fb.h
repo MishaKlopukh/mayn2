@@ -45,6 +45,7 @@ typedef struct {
     uint32_t     reg_color, reg_bg, reg_char;
     int          gui_enabled;
     int          quit_requested;
+    int          dirty;
     const char  *ppm_out_path;
     mod_input_t *input;
     void        *sdl_win;
