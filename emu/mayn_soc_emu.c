@@ -711,6 +711,7 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < n_bitops; i++) mod_bitop_init(&soc->bitops[i]);
     mod_input_init(&soc->input);
     mod_fb_init(&soc->fb, gui, fb_out_path, &soc->input);
+    soc->fb.defer_sdl = (soc->n_threads > 1) ? 1 : 0;
     if (strcmp(net_mode, "none") == 0) {
         soc->has_eth = 0;
     } else {

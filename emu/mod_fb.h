@@ -46,6 +46,9 @@ typedef struct {
     int          gui_enabled;
     int          quit_requested;
     int          dirty;
+    int          defer_sdl;
+    int          pending_resize;
+    int          pending_present;
     const char  *ppm_out_path;
     mod_input_t *input;
     void        *sdl_win;

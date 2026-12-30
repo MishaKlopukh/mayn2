@@ -112,6 +112,30 @@ static int32_t fb_pick_scale(int32_t w, int32_t h) {
     return 1;
 }
 
+#ifdef MAYN_SDL2
+static void fb_sdl_apply_resize(mod_fb_t *fb) {
+    if (!fb->sdl_win || !fb->sdl_ren) return;
+    char title[64];
+    snprintf(title, sizeof(title), "MAYN SoC Display (%dx%d)", fb->width, fb->height);
+    SDL_SetWindowTitle((SDL_Window *)fb->sdl_win, title);
+    SDL_SetWindowSize((SDL_Window *)fb->sdl_win, fb->width * fb->sdl_scale, fb->height * fb->sdl_scale);
+    if (fb->sdl_tex) SDL_DestroyTexture((SDL_Texture *)fb->sdl_tex);
+    fb->sdl_tex = SDL_CreateTexture((SDL_Renderer *)fb->sdl_ren,
+                                    SDL_PIXELFORMAT_ARGB8888,
+                                    SDL_TEXTUREACCESS_STREAMING, fb->width, fb->height);
+}
+
+static void fb_sdl_present(mod_fb_t *fb) {
+    if (fb->dirty && fb->sdl_ren && fb->sdl_tex && fb->pixels) {
+        SDL_UpdateTexture((SDL_Texture *)fb->sdl_tex, NULL, fb->pixels, fb->width * (int)sizeof(uint32_t));
+        SDL_RenderClear((SDL_Renderer *)fb->sdl_ren);
+        SDL_RenderCopy((SDL_Renderer *)fb->sdl_ren, (SDL_Texture *)fb->sdl_tex, NULL, NULL);
+        SDL_RenderPresent((SDL_Renderer *)fb->sdl_ren);
+        fb->dirty = 0;
+    }
+}
+#endif
+
 void mod_fb_set_mode(mod_fb_t *fb, int32_t w, int32_t h) {
     if (w < FB_MIN_WIDTH)  w = FB_MIN_WIDTH;
     if (w > FB_MAX_WIDTH)  w = FB_MAX_WIDTH;
@@ -129,15 +153,10 @@ void mod_fb_set_mode(mod_fb_t *fb, int32_t w, int32_t h) {
     fb->dirty = 1;
 
 #ifdef MAYN_SDL2
-    if (fb->sdl_win && fb->sdl_ren) {
-        char title[64];
-        snprintf(title, sizeof(title), "MAYN SoC Display (%dx%d)", w, h);
-        SDL_SetWindowTitle((SDL_Window *)fb->sdl_win, title);
-        SDL_SetWindowSize((SDL_Window *)fb->sdl_win, w * fb->sdl_scale, h * fb->sdl_scale);
-        if (fb->sdl_tex) SDL_DestroyTexture((SDL_Texture *)fb->sdl_tex);
-        fb->sdl_tex = SDL_CreateTexture((SDL_Renderer *)fb->sdl_ren,
-                                        SDL_PIXELFORMAT_ARGB8888,
-                                        SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (fb->defer_sdl) {
+        fb->pending_resize = 1;
+    } else {
+        fb_sdl_apply_resize(fb);
     }
 #endif
 }
@@ -180,6 +199,15 @@ void mod_fb_init(mod_fb_t *fb, int gui_enabled, const char *ppm_out_path, mod_in
 
 void mod_fb_poll(mod_fb_t *fb) {
 #ifdef MAYN_SDL2
+    if (fb->pending_resize) {
+        fb->pending_resize = 0;
+        fb_sdl_apply_resize(fb);
+        fb->dirty = 1;
+    }
+    if (fb->pending_present) {
+        fb->pending_present = 0;
+        fb_sdl_present(fb);
+    }
     if (!fb->sdl_win || !fb->input) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -249,13 +277,11 @@ void mod_fb_poll(mod_fb_t *fb) {
 static void fb_present(mod_fb_t *fb) {
     fb->frame_count++;
 #ifdef MAYN_SDL2
-    if (fb->dirty && fb->sdl_ren && fb->sdl_tex && fb->pixels) {
-        SDL_UpdateTexture((SDL_Texture *)fb->sdl_tex, NULL, fb->pixels, fb->width * (int)sizeof(uint32_t));
-        SDL_RenderClear((SDL_Renderer *)fb->sdl_ren);
-        SDL_RenderCopy((SDL_Renderer *)fb->sdl_ren, (SDL_Texture *)fb->sdl_tex, NULL, NULL);
-        SDL_RenderPresent((SDL_Renderer *)fb->sdl_ren);
-        fb->dirty = 0;
+    if (fb->defer_sdl) {
+        fb->pending_present = 1;
+        return;
     }
+    fb_sdl_present(fb);
 #endif
     mod_fb_poll(fb);
 }
