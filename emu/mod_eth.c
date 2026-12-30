@@ -12,6 +12,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 #define NAT_GW_IP   0x0A000202u /* 10.0.2.2 */
@@ -35,8 +36,15 @@
 #define TCP_ST_CONNECTING  1
 #define TCP_ST_ESTABLISHED 2
 #define TCP_ST_FIN_WAIT    3
+#define TCP_ST_INBOUND     4
 
 static const uint8_t NAT_GW_MAC[6] = {0x52, 0x54, 0x00, 0x00, 0x00, 0x02};
+
+static uint64_t nat_now_ms(void) {
+    struct timespec t = {0, 0};
+    (void)clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
 
 static uint16_t rd_be16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
@@ -482,6 +490,16 @@ static void nat_handle_tcp(mod_eth_t *e, uint32_t src_ip, uint32_t dst_ip,
     }
 
     if (flags & TCP_SYN) {
+        if (s && s->state == TCP_ST_INBOUND && (flags & TCP_ACK) && ack == s->seq_srv) {
+            s->ack_cli = seq + 1u;
+            s->last_guest_ack = ack;
+            s->guest_win = win;
+            s->state = TCP_ST_ESTABLISHED;
+            s->last_tick = e->nat_tick;
+            nat_send_tcp(e, dst_ip, dst_port, src_ip, src_port,
+                         s->seq_srv, s->ack_cli, TCP_ACK, NULL, 0);
+            return;
+        }
         if (s && s->state != TCP_ST_CLOSED) {
             /* Duplicate SYN: re-send SYN-ACK if already established */
             if (s->state == TCP_ST_ESTABLISHED) {
@@ -656,6 +674,7 @@ static void nat_handle_tx(mod_eth_t *e, const uint8_t *frame, size_t len) {
 void mod_eth_init(mod_eth_t *e, const char *mode_spec) {
     memset(e, 0, sizeof(*e));
     e->udp_fd = -1;
+    for (int i = 0; i < ETH_FORWARD_MAX; i++) e->forward_fd[i] = -1;
     for (int i = 0; i < ETH_NAT_SLOTS; i++) {
         e->nat_udp[i].fd = -1;
         e->nat_tcp[i].fd = -1;
@@ -669,6 +688,40 @@ void mod_eth_init(mod_eth_t *e, const char *mode_spec) {
     e->mac[5] = 0x01;
 
     (void)signal(SIGPIPE, SIG_IGN);
+
+    /* Explicit loopback-only inbound mappings: nat:2323:23,2222:22.
+     * The virtual guest address is the default 10.0.2.15. */
+    if (mode_spec && strncmp(mode_spec, "nat:", 4) == 0) {
+        const char *p = mode_spec + 4;
+        e->mode = ETH_MODE_NAT;
+        while (*p && e->forward_count < ETH_FORWARD_MAX) {
+            char *end;
+            unsigned long host = strtoul(p, &end, 10);
+            if (end == p || *end != ':' || host == 0 || host > 65535) goto bad_forward;
+            p = end + 1;
+            unsigned long guest = strtoul(p, &end, 10);
+            if (end == p || (*end && *end != ',') || guest == 0 || guest > 65535) goto bad_forward;
+            int fd = socket(AF_INET, SOCK_STREAM, 0), yes = 1;
+            if (fd < 0) goto bad_forward;
+            struct sockaddr_in a;
+            memset(&a, 0, sizeof(a)); a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(HOST_LOOP); a.sin_port = htons((uint16_t)host);
+            (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+            if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(fd, 4) < 0) { close(fd); goto bad_forward; }
+            set_nonblock(fd);
+            int i = e->forward_count++;
+            e->forward_fd[i] = fd; e->forward_port[i] = (uint16_t)guest;
+            p = *end ? end + 1 : end;
+        }
+        if (*p || !e->forward_count || p[-1] == ',') goto bad_forward;
+        return;
+    bad_forward:
+        fprintf(stderr, "mod_eth: cannot create forwarding '%s' (expected nat:hostport:guestport[,hostport:guestport])\n", mode_spec);
+        for (int i = 0; i < e->forward_count; i++) { close(e->forward_fd[i]); e->forward_fd[i] = -1; }
+        e->forward_count = 0;
+        e->mode = ETH_MODE_NONE;
+        return;
+    }
 
     if (!mode_spec || mode_spec[0] == '\0' || strcmp(mode_spec, "nat") == 0) {
         e->mode = ETH_MODE_NAT;
@@ -742,6 +795,11 @@ void mod_eth_init(mod_eth_t *e, const char *mode_spec) {
 }
 
 void mod_eth_close(mod_eth_t *e) {
+    for (int i = 0; i < e->forward_count; i++) {
+        if (e->forward_fd[i] >= 0) close(e->forward_fd[i]);
+        e->forward_fd[i] = -1;
+    }
+    e->forward_count = 0;
     if (e->udp_fd >= 0) {
         close(e->udp_fd);
         e->udp_fd = -1;
@@ -771,6 +829,26 @@ void mod_eth_poll(mod_eth_t *e) {
     if (e->mode != ETH_MODE_NAT) return;
     e->nat_tick++;
 
+    for (int i = 0; i < e->forward_count; i++) {
+        struct sockaddr_in a;
+        socklen_t alen = sizeof(a);
+        int fd = accept(e->forward_fd[i], (struct sockaddr *)&a, &alen);
+        if (fd < 0) continue;
+        /* Do not evict an existing connection to admit an inbound one. */
+        eth_nat_tcp_t *s = NULL;
+        for (int j = 0; j < ETH_NAT_SLOTS; j++) if (!e->nat_tcp[j].active) { s = &e->nat_tcp[j]; break; }
+        if (!s) { close(fd); continue; }
+        memset(s, 0, sizeof(*s)); set_nonblock(fd);
+        s->active = 1; s->fd = fd; s->state = TCP_ST_INBOUND;
+        s->guest_ip = 0x0A00020Fu; s->guest_port = e->forward_port[i];
+        s->remote_ip = NAT_GW_IP; s->remote_port = ntohs(a.sin_port);
+        s->seq_srv = 0x51000000u + (uint32_t)(++e->nat_ip_id * 4096u);
+        s->last_tick = nat_now_ms(); /* until inbound SYN is acknowledged */
+        nat_send_tcp(e, s->remote_ip, s->remote_port, s->guest_ip, s->guest_port,
+                     s->seq_srv, 0, TCP_SYN, NULL, 0);
+        s->seq_srv++;
+    }
+
     /* Poll UDP NAT sockets */
     uint8_t buf[1472];
     for (int i = 0; i < ETH_NAT_SLOTS; i++) {
@@ -789,6 +867,14 @@ void mod_eth_poll(mod_eth_t *e) {
     for (int i = 0; i < ETH_NAT_SLOTS; i++) {
         eth_nat_tcp_t *s = &e->nat_tcp[i];
         if (!s->active || s->virt_kind != 0 || s->fd < 0) continue;
+
+        if (s->state == TCP_ST_INBOUND) {
+            uint8_t byte;
+            ssize_t r = recv(s->fd, &byte, 1, MSG_PEEK);
+            if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK) ||
+                nat_now_ms() - s->last_tick > 10000u) nat_close_tcp(s);
+            continue;
+        }
 
         if (s->state == TCP_ST_CONNECTING) {
             int err = 0;
@@ -849,6 +935,10 @@ static void mod_eth_wait_host(mod_eth_t *e, int timeout_us) {
     FD_ZERO(&rfds);
     FD_ZERO(&wfds);
     int maxfd = -1;
+    for (int i = 0; i < e->forward_count; i++) {
+        int fd = e->forward_fd[i];
+        if (fd >= 0 && fd < FD_SETSIZE) { FD_SET(fd, &rfds); if (fd > maxfd) maxfd = fd; }
+    }
     for (int i = 0; i < ETH_NAT_SLOTS; i++) {
         eth_nat_udp_t *u = &e->nat_udp[i];
         if (u->active && u->fd >= 0 && u->fd < FD_SETSIZE) {

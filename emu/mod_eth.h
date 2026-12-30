@@ -8,6 +8,7 @@
 #define ETH_BUF_WORDS    (ETH_MAX_FRAME / 4) /* 384 words = 1536 bytes */
 #define ETH_RX_RING      32
 #define ETH_NAT_SLOTS    16
+#define ETH_FORWARD_MAX  8
 
 #define ETH_MODE_NONE     0
 #define ETH_MODE_NAT      1
@@ -98,6 +99,9 @@ typedef struct {
     uint64_t      nat_tick;
     eth_nat_udp_t nat_udp[ETH_NAT_SLOTS];
     eth_nat_tcp_t nat_tcp[ETH_NAT_SLOTS];
+    int forward_fd[ETH_FORWARD_MAX];
+    uint16_t forward_port[ETH_FORWARD_MAX];
+    int forward_count;
 } mod_eth_t;
 
 void mod_eth_init(mod_eth_t *e, const char *mode_spec);

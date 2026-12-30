@@ -1,6 +1,7 @@
 #include "mayn_core.h"
 #include "mod_alu.h"
 #include "mod_bitop.h"
+#include "mod_rng.h"
 #include "mod_blk.h"
 #include "mod_div.h"
 #include "mod_dma.h"
@@ -36,6 +37,7 @@
 #define TILE_XALU_BASE      0xA00
 #define TILE_ETH            0xC00
 #define TILE_BITOP_BASE     0xD00
+#define TILE_RNG        0xD40
 
 typedef struct {
     mayn_word_t vec;
@@ -85,6 +87,8 @@ typedef struct {
     uint32_t        n_xalus;
     mod_bitop_t     bitops[MAX_COMP_TILES];
     uint32_t        n_bitops;
+    mod_rng_t   rng;
+    uint32_t        has_rng;
     mod_input_t     input;
     mod_fb_t        fb;
     mod_eth_t       eth;
@@ -95,7 +99,7 @@ typedef struct {
 static uint32_t resource_count(const soc_t *soc) {
     return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
            1 + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus + soc->has_eth +
-           soc->n_bitops;
+           soc->n_bitops + soc->has_rng;
 }
 
 static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
@@ -130,6 +134,7 @@ static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
     RANGE_DESC(soc->n_xalus, 11, TILE_XALU_BASE, 1, 1, 0);
     RANGE_DESC(soc->has_eth, 12, TILE_ETH, 4, 4, 1536);
     RANGE_DESC(soc->n_bitops, 13, TILE_BITOP_BASE, (MAYN_BITS == 64) ? 0x1F : 0x0F, 1, 0);
+    RANGE_DESC(soc->has_rng, 14, TILE_RNG, RNG_CAP_OS, 4, 32);
 #undef RANGE_DESC
 }
 
@@ -220,6 +225,8 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
         st = mod_eth_read(&soc->eth, offset, val);
     } else if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
         st = mod_bitop_read(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
+    } else if (tile == TILE_RNG && soc->has_rng) {
+        st = mod_rng_read(&soc->rng, offset, val);
     } else if (tile < soc->n_cores && offset < soc->tiles[tile].local_cells) {
         *val = __atomic_load_n(&soc->tiles[tile].local_ram[offset], __ATOMIC_RELAXED);
         st = BUS_OK;
@@ -562,7 +569,7 @@ static void usage(const char *prog) {
             "  -w <win_size>     Muxer window size in words (default 65536)\n"
             "  -c <id>:<file>    Load binary into specific core\n"
             "  -B <disk.img>     Attach persistent block device (tile 0x400)\n"
-            "  -N <mode>         Ethernet backend (nat|loopback|udp:lport:host:rport|none)\n"
+            "  -N <mode>         Ethernet (nat[:hostport:guestport[,hostport:guestport]]|loopback|udp:lport:host:rport|none)\n"
             "  -G                Open live SDL2 display window (tile 0x800/0x900)\n"
             "  --fb-out <f.ppm>  Save rendered framebuffer to PPM on exit\n"
             "  --max-cycles <N>  Stop after N ticks (0 = unlimited)\n"
@@ -584,6 +591,7 @@ int main(int argc, char **argv) {
     uint32_t n_fpus = 1;
     uint32_t n_xalus = 0;
     uint32_t n_bitops = 1;
+    uint32_t has_rng = 1;
     uint64_t small_core_mask = 0;
 #if MAYN_BITS == 32
     mayn_word_t local_cells = 65536;
@@ -630,6 +638,7 @@ int main(int argc, char **argv) {
                 else if (sscanf(ln, "MOD_fpu=%lu", &v) == 1) n_fpus = (uint32_t)v;
                 else if (sscanf(ln, "MOD_xalu=%lu", &v) == 1) n_xalus = (uint32_t)v;
                 else if (sscanf(ln, "MOD_bitop=%lu", &v) == 1) n_bitops = (uint32_t)v;
+                else if (sscanf(ln, "MOD_rng=%lu", &v) == 1) has_rng = v != 0;
                 else if (sscanf(ln, "MOD_eth-mac=%lu", &v) == 1 && !net_mode_explicit) {
                     if (v == 0) net_mode = "none";
                     else if (strcmp(net_mode, "none") == 0) net_mode = "nat";
@@ -705,6 +714,8 @@ int main(int argc, char **argv) {
     soc->n_fpus = n_fpus;
     soc->n_xalus = n_xalus;
     soc->n_bitops = n_bitops;
+    soc->has_rng = has_rng;
+    if (has_rng) mod_rng_init(&soc->rng);
     for (uint32_t i = 0; i < n_divs; i++) mod_div_init(&soc->divs[i]);
     for (uint32_t i = 0; i < n_fpus; i++) mod_fpu_init(&soc->fpus[i]);
     for (uint32_t i = 0; i < n_xalus; i++) mod_alu_init(&soc->xalus[i]);
@@ -896,6 +907,7 @@ int main(int argc, char **argv) {
     }
     for (uint32_t i = 0; i < n_cores; i++) free(soc->tiles[i].local_ram);
     if (soc->has_eth) mod_eth_close(&soc->eth);
+    if (soc->has_rng) mod_rng_close(&soc->rng);
     mod_fb_close(&soc->fb);
     for (uint32_t i = 0; i < soc->n_blks; i++) mod_blk_close(&soc->blks[i]);
     mod_sram_free(&soc->shared_sram);

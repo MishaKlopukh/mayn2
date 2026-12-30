@@ -478,3 +478,9 @@ xc7_dsp32    = 16
 xc7_dsp64    = 16
 ecp5_bram_kb = 8
 xc7_bram_kb  = 8
+
+[[module]]
+id           = "rng"
+desc         = "Cryptographic RNG (OS-backed in emulator; board TRNG backend required on FPGA)"
+category     = "accel"
+tile_base    = 0xD40
