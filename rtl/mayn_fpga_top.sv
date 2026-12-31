@@ -16,6 +16,7 @@
 `define MAYN_CFG_N_FPU          1
 `define MAYN_CFG_N_XALU         0
 `define MAYN_CFG_N_BITOP        1
+`define MAYN_CFG_N_RNG          1
 `define MAYN_CFG_SMALL_CORE_MASK 0
 `define MAYN_CFG_HAS_LOCAL_MUL  1'b1
 `define MAYN_CFG_PIPE_LOCAL_MUL 1'b0
@@ -42,6 +43,7 @@ module mayn_fpga_top #(
     parameter int N_FPU          = `MAYN_CFG_N_FPU,
     parameter int N_XALU         = `MAYN_CFG_N_XALU,
     parameter int N_BITOP        = `MAYN_CFG_N_BITOP,
+    parameter int N_RNG          = `MAYN_CFG_N_RNG,
     parameter logic [N_CORES-1:0] SMALL_CORE_MASK = N_CORES'(`MAYN_CFG_SMALL_CORE_MASK),
     parameter bit HAS_LOCAL_MUL  = `MAYN_CFG_HAS_LOCAL_MUL,
     parameter bit PIPE_LOCAL_MUL = `MAYN_CFG_PIPE_LOCAL_MUL,

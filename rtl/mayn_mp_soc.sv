@@ -18,6 +18,7 @@ module mayn_mp_soc #(
     parameter int N_FPU          = 1,
     parameter int N_XALU         = 0,
     parameter int N_BITOP        = 1,
+    parameter int N_RNG          = 1,
     parameter logic [N_CORES-1:0] SMALL_CORE_MASK = '0,
     parameter bit HAS_LOCAL_MUL  = 1'b1,
     parameter bit PIPE_LOCAL_MUL = 1'b0,
@@ -116,6 +117,7 @@ module mayn_mp_soc #(
     localparam int N_FPU_A = (N_FPU  > 0) ? N_FPU  : 1;
     localparam int N_XA_A  = (N_XALU > 0) ? N_XALU : 1;
     localparam int N_BO_A  = (N_BITOP > 0) ? N_BITOP : 1;
+    localparam int N_RNG_A = (N_RNG > 0) ? N_RNG : 1;
     logic [CIDW-1:0] rr_ptr;
 
     logic               sram_gnt_v, shuart_gnt_v, sd_gnt_v, fb_gnt_v, ps2_gnt_v, eth_gnt_v, sys_gnt_v;
@@ -132,6 +134,8 @@ module mayn_mp_soc #(
     logic [CIDW-1:0]    xalu_gnt_id [0:N_XA_A-1];
     logic [N_BO_A-1:0]  bitop_gnt_v;
     logic [CIDW-1:0]    bitop_gnt_id [0:N_BO_A-1];
+    logic [N_RNG_A-1:0] rng_gnt_v;
+    logic [CIDW-1:0]    rng_gnt_id [0:N_RNG_A-1];
     logic [XLEN-1:0]    cctrl_rdata  [0:N_CORES-1];
     wire [15:0]         sys_offset = rem_offset[sys_gnt_id][15:0];
     wire                sys_core_sel = (sys_offset >= 16'h0100) && (sys_offset < 16'h1000);
@@ -538,6 +542,7 @@ module mayn_mp_soc #(
         for (int f0 = 0; f0 < N_FPU_A; f0++) begin fpu_gnt_v[f0]  = 1'b0; fpu_gnt_id[f0]  = '0; end
         for (int a0 = 0; a0 < N_XA_A; a0++)  begin xalu_gnt_v[a0] = 1'b0; xalu_gnt_id[a0] = '0; end
         for (int b0 = 0; b0 < N_BO_A; b0++)  begin bitop_gnt_v[b0] = 1'b0; bitop_gnt_id[b0] = '0; end
+        for (int r0 = 0; r0 < N_RNG_A; r0++) begin rng_gnt_v[r0] = 1'b0; rng_gnt_id[r0] = '0; end
         for (int i = 0; i < N_MASTERS; i++) begin
             idx_i = int'(rr_ptr) + i;
             if (idx_i >= N_MASTERS) idx_i = idx_i - N_MASTERS;
@@ -584,6 +589,12 @@ module mayn_mp_soc #(
                     if (!bitop_gnt_v[b1] && rem_tile[idx] == 12'(12'hD00 + b1)) begin
                         bitop_gnt_v[b1]  = 1'b1;
                         bitop_gnt_id[b1] = idx;
+                    end
+                end
+                for (int r1 = 0; r1 < N_RNG; r1++) begin
+                    if (!rng_gnt_v[r1] && rem_tile[idx] == 12'(12'hD40 + r1)) begin
+                        rng_gnt_v[r1]  = 1'b1;
+                        rng_gnt_id[r1] = idx;
                     end
                 end
             end
@@ -780,6 +791,8 @@ module mayn_mp_soc #(
     // Extra Remote ALUs (Tiles 0xA00..0xA07) & BitOp/Crypto Tiles (0xD00..0xD07)
     logic [XLEN-1:0] bitop_rdata [0:N_BO_A-1];
     logic [N_BO_A-1:0] bitop_ready;
+    logic [XLEN-1:0] rng_rdata [0:N_RNG_A-1];
+    logic [N_RNG_A-1:0] rng_ready;
 
     // PC Peripherals: MicroSD SPI (Tile 0x400), Display FB (Tile 0x800), PS/2 HID (Tile 0x900)
     logic [XLEN-1:0] sd_rdata, fb_rdata, ps2_rdata, eth_rdata;
@@ -915,6 +928,23 @@ module mayn_mp_soc #(
                 .ready  (bitop_ready[bo])
             );
         end
+        
+        if (N_RNG == 0) begin : gen_no_rng
+            assign rng_rdata[0] = '0;
+            assign rng_ready[0] = 1'b1;
+        end
+        for (genvar r = 0; r < N_RNG; r++) begin : gen_rng
+            mayn_rng #(.XLEN(XLEN)) u_rng (
+                .clk    (clk),
+                .rst_n  (rst_n),
+                .req    (rng_gnt_v[r]),
+                .we     (rem_we[rng_gnt_id[r]]),
+                .offset (rem_offset[rng_gnt_id[r]][4:0]),
+                .wdata  (rem_wdata[rng_gnt_id[r]]),
+                .rdata  (rng_rdata[r]),
+                .ready  (rng_ready[r])
+            );
+        end
     endgenerate
 
     // Shared UART (Tile 0x300)
@@ -929,7 +959,7 @@ module mayn_mp_soc #(
     localparam int RESOURCE_COUNT = N_CORES + 2 + N_MBOX + (HAS_SD ? 1 : 0) +
                                     N_DMA + N_DIV + N_FPU +
                                     (HAS_FB ? 1 : 0) + (HAS_PS2 ? 1 : 0) + N_XALU +
-                                    (HAS_ETH ? 1 : 0) + N_BITOP;
+                                    (HAS_ETH ? 1 : 0) + N_BITOP + N_RNG;
     logic [XLEN-1:0] sys_rdata;
     always_comb begin
         int ri, rf, cursor;
@@ -979,6 +1009,9 @@ module mayn_mp_soc #(
             cursor += 1;
         end
         if (ri >= cursor && ri < cursor + N_BITOP) begin rclass = 16'h000D; rinst = 16'(ri-cursor); rtile = 16'(3328 + ri-cursor); rcaps = (XLEN == 64) ? 32'h1F : 32'h0F; rpolicy = 32'h1; end
+        cursor += N_BITOP;
+        if (ri >= cursor && ri < cursor + N_RNG) begin rclass = 16'h000E; rinst = 16'(ri-cursor); rtile = 16'(3392 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h4; rcapacity = XLEN'(32); end
+        cursor += N_RNG;
 
         if (sys_offset < 16'h0100) begin
             case (sys_offset)
@@ -1069,6 +1102,12 @@ module mayn_mp_soc #(
                     if (bitop_gnt_v[b2] && (int'(bitop_gnt_id[b2]) == c2)) begin
                         rem_rdata_c[c2] = bitop_rdata[b2];
                         rem_ready_c[c2] = bitop_ready[b2];
+                    end
+                end
+                for (int r2 = 0; r2 < N_RNG; r2++) begin
+                    if (rng_gnt_v[r2] && (int'(rng_gnt_id[r2]) == c2)) begin
+                        rem_rdata_c[c2] = rng_rdata[r2];
+                        rem_ready_c[c2] = rng_ready[r2];
                     end
                 end
             end

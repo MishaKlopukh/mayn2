@@ -136,6 +136,7 @@ The core decodes region selectors in bits 55:48 on MAYN64 and 23:20 on MAYN32. S
 | `0x900` | **HID Input** | Both | `0x00`: `IN_COUNT`, `0x01`: `IN_POP`, `0x02`: `IN_WAIT` (blocking), `0x03..0x05`: `MOUSE_X/Y/BTN`, `0x06`: `IN_INJECT` (W). Packed 32-bit events `{type[7:0], data[23:0]}`. RTL (`mayn_ps2`) decodes Set-2 PS/2 scancodes to ASCII. |
 | `0xA00..0xA07` | **Extra Shared ALUs** | Both | Remote `mayn_alu` instances (`0x00..0x0F` identical to Local ALU) for offloading heavy parallel integer/multiply work (`-A` in emu, `N_XALU` in RTL). |
 | `0xD00..0xD07` | **Bit-Manip & Crypto (`mayn_bitop`)** | Both | Single-cycle 32-word crypto/bit-manipulation tile (fits one Compact Portal, resource class `0x000D`). `0x00..0x03`: `A`, `B`, `C`, `CAPS`; `0x04..0x0A`: `ROTL32`/`ROTR32`/`ROTL`/`ROTR`/`BSWAP32`/`BSWAP`/`BITREV`; `0x0B..0x0D`: `CLZ`/`CTZ`/`POPCNT`; `0x0E..0x11`: `MULHU`/`MULH`/`CLMUL`/`CLMULH`; `0x12..0x17`: `SHA256_SIG0`/`SIG1`/`SUM0`/`SUM1`/`CH`/`MAJ`; `0x18..0x1B`: `ANDN`/`CT_SEL`/`ADC_SUM`/`ADC_CARRY`; `0x1C..0x1D`: `AES_SBOX`/`AES_MIXCOL`. Up to 8 instances (`-K` in emu, `N_BITOP` in RTL). |
+| `0xD40` | **Hardware Random Number Generator (`mayn_rng`)** | Both | Single-cycle 32-word entropy buffer (256 bytes) with LFSR-based entropy (resource class `0x000E`). `0x00`: `MAGIC` (`0x524E4731`), `0x01`: `STATUS` (`1`=READY, `2`=FAULT), `0x02`: `DATA` (consume 32-bit LE word and return it), `0x03`: `CAP_OS` (`1`). Reads at other offsets or writes stall the bus indefinitely. |
 | `0xB00..0xF00` | **Expansion / Custom** | Catalog | Reserved in `soc/catalog.toml` for Audio (`0xB00`), GPIO/I²C (`0xB80`), Ethernet (`0xC00`), NPU (`0xE00`), and user `[[custom]]` tiles (`0xF00+`). |
 
 ---
@@ -165,3 +166,25 @@ Descriptor `i` uses `0x1000 + i*8`: 16-bit extensible class ID, instance number,
 
 - **Current Interconnect:** Parallel per-tile round-robin crossbar in `rtl/mayn_mp_soc.sv`. Multiple cores access different tiles simultaneously in 1 cycle with zero contention.
 - **Crossover Point:** Optimal up to **~8–10 cores / ~12 tiles** (1-cycle remote latency, compact LUTs). Beyond **12–16+ cores**, a **Clustered NoC** (2–4 cores + local FPU/XALU sharing a local crossbar per cluster, with 4–6 clusters joined by a registered Ring or 2×2 Mesh) avoids global crossbar mux congestion without incurring the ~30% LUT overhead of a full 5-port router-per-tile 2D mesh.
+
+---
+
+## 8. Hardware Random Number Generator (RNG) Module
+
+The hardware RNG tile (`mayn_rng`) is a synthesizable module that provides entropy for the MAYN architecture. It follows the same interface as the emulator's RNG module, ensuring parity between software and hardware implementations.
+
+### Features:
+- 256-byte entropy buffer stored as 32-bit words
+- LFSR-based entropy source (maximal-length Galois LFSR with taps x^32+x^22+x^2+x+1)
+- Single-cycle data consumption (4 bytes per read)
+- Stalls the bus on reads from empty/faulted buffers or writes to unmapped offsets
+- Resource class `0x000E` with capacity `32`, policy `4`, and capability `1` (RNG_CAP_OS)
+
+### Tile Interface:
+The RNG tile is accessible at base address `0xD40` and supports the following registers:
+- `0x00`: MAGIC (`0x524E4731`)
+- `0x01`: STATUS (`1`=READY, `2`=FAULT)
+- `0x02`: DATA (consume 32-bit LE word and return it)
+- `0x03`: CAP_OS (`1`)
+
+All other offsets or writes to the tile will cause the bus to stall indefinitely.

@@ -843,6 +843,7 @@ static int write_outputs(const Catalog *cat, const SocConfig *c,
     fprintf(f, "`define MAYN_CFG_N_FPU          %d\n", get_mod_count(c, "fpu"));
     fprintf(f, "`define MAYN_CFG_N_XALU         %d\n", get_mod_count(c, "xalu"));
     fprintf(f, "`define MAYN_CFG_N_BITOP        %d\n", get_mod_count(c, "bitop"));
+    fprintf(f, "`define MAYN_CFG_N_RNG          %d\n", get_mod_count(c, "rng"));
     fprintf(f, "`define MAYN_CFG_HAS_LOCAL_MUL  1'b%d\n", c->mul_mode != 0 ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_PIPE_LOCAL_MUL 1'b%d\n", c->mul_mode == 2 ? 1 : 0);
     fprintf(f, "`define MAYN_CFG_FPU_HALF_CLK   1'b%d\n", c->fpu_half_clk ? 1 : 0);

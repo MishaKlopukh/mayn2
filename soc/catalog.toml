@@ -227,6 +227,23 @@ xc7_dsp32   = 4
 xc7_dsp64   = 16
 default_qty = 1
 
+[[module]]
+id          = "rng"
+desc        = "Hardware Random Number Generator Tile"
+category    = "rtl"
+tile_base   = 0xD40
+ecp5_lut32  = 180
+ecp5_lut64  = 280
+xc7_lut32   = 110
+xc7_lut64   = 170
+ff32        = 48
+ff64        = 96
+ecp5_dsp32  = 0
+ecp5_dsp64  = 0
+xc7_dsp32   = 0
+xc7_dsp64   = 0
+default_qty = 1
+
 # ============================================================================
 # PC I/O & Memory Peripheral Tiles (Measured Yosys for RTL modules)
 # ============================================================================

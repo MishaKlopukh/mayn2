@@ -90,7 +90,7 @@ test-constant-memory: all
 	$(BUILD)/mayn_emu $(BUILD)/struct_pointers64.bin | grep '^P$$'
 	$(BUILD)/mayn32_emu $(BUILD)/struct_pointers32.bin | grep '^P$$'
 
-test: all test-addressing test-constant-memory test-rng
+test: all test-addressing test-constant-memory test-rng test-rtl-rng
 	@echo "--- 01_hello (64b & 32b) ---"
 	$(BUILD)/mayn_as -o $(BUILD)/01.bin examples/01_hello.masm
 	$(BUILD)/mayn_emu $(BUILD)/01.bin
@@ -143,7 +143,7 @@ test-rtl: all rtl
 	$(BUILD)/mayn_as -32 -o $(BUILD)/03_32.bin examples/03_timer.masm
 	$(BUILD)/mayn32_rtl -d $(BUILD)/03_32.bin
 
-MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_portals.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv rtl/mayn_eth.sv
+MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_portals.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv rtl/mayn_eth.sv rtl/mayn_rng.sv
 
 rtl-mp: | $(BUILD)
 	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 -GSIM_BLK=1 -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp32 \
@@ -235,3 +235,15 @@ test-rng: | $(BUILD)
 	$(BUILD)/test_rng64
 	$(CC) -O2 -Wall -Wextra -Werror -DMAYN_BITS=32 -Iemu emu/test_rng.c emu/mod_rng.c -o $(BUILD)/test_rng32
 	$(BUILD)/test_rng32
+
+rtl-rng: | $(BUILD)
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 --Mdir $(BUILD)/verilator_rng32 \
+		-CFLAGS "-DMAYN_XLEN=32" --top-module mayn_rng \
+		rtl/mayn_rng.sv rtl/tb_rng.cpp -o ../mayn32_rng_rtl
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 --Mdir $(BUILD)/verilator_rng64 \
+		-CFLAGS "-DMAYN_XLEN=64" --top-module mayn_rng \
+		rtl/mayn_rng.sv rtl/tb_rng.cpp -o ../mayn64_rng_rtl
+
+test-rtl-rng: all rtl-rng
+	$(BUILD)/mayn32_rng_rtl
+	$(BUILD)/mayn64_rng_rtl
