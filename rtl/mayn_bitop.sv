@@ -123,6 +123,7 @@ module mayn_bitop #(
     logic [XLEN-1:0] rotl_x, rotr_x, bswap_x, bitrev_x;
     logic [XLEN-1:0] clz_x, ctz_x, popcnt_x;
     logic [2*XLEN-1:0] mul_u, mul_s;
+    wire _unused_low = &{1'b0, mul_u[XLEN-1:0], mul_s[XLEN-1:0]};
     logic [2*XLEN-1:0] clmul_full;
     logic [XLEN:0]   adc_full;
     logic [31:0]     sha_sig0, sha_sig1, sha_sum0, sha_sum1;
@@ -163,7 +164,7 @@ module mayn_bitop #(
         found = 1'b0;
         for (i = XLEN - 1; i >= 0; i--) begin
             if (!found && op_a[i]) begin
-                clz_x = XLEN'(XLEN - 1 - i);
+                clz_x = XLEN'(int'(XLEN - 1 - i));
                 found = 1'b1;
             end
         end
