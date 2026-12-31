@@ -143,13 +143,14 @@ test-rtl: all rtl
 	$(BUILD)/mayn_as -32 -o $(BUILD)/03_32.bin examples/03_timer.masm
 	$(BUILD)/mayn32_rtl -d $(BUILD)/03_32.bin
 
-MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_portals.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv rtl/mayn_eth.sv rtl/mayn_rng.sv
+MP_RTL_SRCS = rtl/mayn_mp_soc.sv rtl/mayn_core.sv rtl/mayn_core_small.sv rtl/mayn_alu.sv rtl/mayn_muxer.sv rtl/mayn_portals.sv rtl/mayn_mbox.sv rtl/mayn_sram.sv rtl/mayn_dma.sv rtl/mayn_div.sv rtl/mayn_fpu.sv rtl/mayn_cdc_tile.sv rtl/mayn_fb.sv rtl/mayn_ps2.sv rtl/mayn_spi_sd.sv rtl/mayn_eth.sv rtl/mayn_rng.sv rtl/mayn_bitop.sv
 
+MP_DMA ?= 3
 rtl-mp: | $(BUILD)
-	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 -GSIM_BLK=1 -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp32 \
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 -GN_DMA=$(MP_DMA) "-GSIM_BLK=1'b1" -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp32 \
 		-CFLAGS "-DMAYN_XLEN=32" --top-module mayn_mp_soc \
 		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn32_mp_rtl
-	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 -GSIM_BLK=1 -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp64 \
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 -GN_DMA=$(MP_DMA) "-GSIM_BLK=1'b1" -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp64 \
 		-CFLAGS "-DMAYN_XLEN=64" --top-module mayn_mp_soc \
 		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn64_mp_rtl
 
@@ -168,6 +169,16 @@ test-rtl-mixed: all rtl-mixed
 	@echo "--- Compact core: MAYN-CC suite (32b and 64b) ---"
 	$(BUILD)/mayn32_mixed_rtl -v -c 0:$(BUILD)/c01_32.bin
 	$(BUILD)/mayn64_mixed_rtl -v -c 0:$(BUILD)/c01_64.bin
+
+# Three engines copy through AP RAM while the APs are held in reset.
+.PHONY: test-dma-local
+test-dma-local: rtl-mp $(BUILD)/mayn_as
+	$(BUILD)/mayn_as -32 -DWIN_SIZE=0x100000 -o $(BUILD)/dma_local32.bin rtl/test_dma_local.masm
+	$(BUILD)/mayn_as -DWIN_SIZE=0x1000000000000 -o $(BUILD)/dma_local64.bin rtl/test_dma_local.masm
+	@for arch in 32 64; do \
+		$(BUILD)/mayn$${arch}_mp_rtl -v --max-cycles 100000 -c 0:$(BUILD)/dma_local$$arch.bin > $(BUILD)/dma_local$$arch.log || exit 1; \
+		grep -x X111ABCDEF $(BUILD)/dma_local$$arch.log || exit 1; \
+	done
 
 test-dma-intc: all rtl-mp
 	iverilog -g2012 -s tb_dma_wide -Ptb_dma_wide.XLEN=32 -o $(BUILD)/dma_wide32 rtl/mayn_dma.sv rtl/tb_dma_wide.sv

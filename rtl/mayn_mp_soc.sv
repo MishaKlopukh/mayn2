@@ -100,6 +100,8 @@ module mayn_mp_soc #(
     logic [NWIN-1:0] win_valid [0:N_CORES-1];
 
     // Remote arbiter request per master (cores 0..N_CORES-1 + DMA at N_CORES)
+    // HAS_DMA supplies the legacy default when N_DMA is not overridden.
+    wire _unused_has_dma = HAS_DMA;
     localparam int N_DMA_A   = (N_DMA > 0) ? N_DMA : 1;
     localparam int N_MASTERS = N_CORES + N_DMA;
     localparam int DMA_MID_BASE = N_CORES;
@@ -148,6 +150,18 @@ module mayn_mp_soc #(
     // Core 0 local UART signals
     logic       c0_uart_tx_v, c0_uart_rx_req;
     logic [7:0] c0_uart_tx_d;
+
+    // DMA Engines (Tiles 0x500..0x500+N_DMA-1) as autonomous masters on rem_* tile fabric
+    logic [XLEN-1:0] dma_reg_rdata [0:N_DMA_A-1];
+    logic            dma_reg_ready [0:N_DMA_A-1];
+    logic            dma_sram_req  [0:N_DMA_A-1];
+    logic            dma_sram_we   [0:N_DMA_A-1];
+    logic [15:0]     dma_sram_tile [0:N_DMA_A-1];
+    logic [XLEN-1:0] dma_sram_offset [0:N_DMA_A-1];
+    logic [XLEN-1:0] dma_sram_wdata  [0:N_DMA_A-1];
+
+    logic [N_DMA_A-1:0] lram_ack [0:N_CORES-1];
+    logic [XLEN-1:0] lram_reply [0:N_CORES-1];
 
     // Instantiate N_CORES tiles
     genvar c;
@@ -398,21 +412,68 @@ module mayn_mp_soc #(
                 initial $readmemh(WORKER_HEX, lram);
             end
 
-            // True synchronous dual-port BRAM read/write (no async reset on lram!)
-            wire lram_wr_same = ram_sel && dmem_we[c] && (dmem_addr[c][LAW-1:0] == imem_addr[c][LAW-1:0]);
-            wire lram_ihit    = lram_iv && (lram_ia == imem_addr[c][LAW-1:0]) && !lram_wr_same;
-            wire lram_dhit    = lram_dv && (lram_da == dmem_addr[c][LAW-1:0]);
+            // DMA addresses raw local words by core ID. Keep the instruction
+            // port independent and arbitrate the data port even in AP reset.
+            // A synchronous read replies to its original controller next cycle,
+            // while another controller can already issue a different access.
+            localparam int DW = N_DMA <= 1 ? 1 : $clog2(N_DMA);
+            logic [DW-1:0] dma_next, dma_id;
+            logic [N_DMA_A-1:0] dma_read_q, dma_take;
+            logic dma_last;
+            wire loader = load_we && int'(load_core) == c;
+            wire lram_dhit = lram_dv && (lram_da == dmem_addr[c][LAW-1:0]);
+            wire cpu_req = ram_sel && (dmem_we[c] || !lram_dhit);
+            always_comb begin
+                dma_take = '0;
+                dma_id = '0;
+                for (int i = 0; i < N_DMA; i++) begin
+                    int d;
+                    d = int'(dma_next) + i;
+                    if (d >= N_DMA) d -= N_DMA;
+                    if (!loader && !cctrl_ld_we && !(cpu_req && dma_last) &&
+                        dma_take == '0 && !dma_read_q[d] && dma_sram_req[d] &&
+                        dma_sram_tile[d] == 16'(c)) begin
+                        dma_take[d] = 1'b1;
+                        dma_id = DW'(d);
+                    end
+                end
+            end
+            wire dma_access = |dma_take;
+            wire dma_write = dma_access && dma_sram_we[dma_id];
+            wire dma_in_range = dma_sram_offset[dma_id] < XLEN'(LOCAL_WORDS);
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    dma_next <= '0;
+                    dma_read_q <= '0;
+                    dma_last <= 1'b0;
+                end else begin
+                    dma_last <= dma_access;
+                    dma_read_q <= dma_write ? '0 : dma_take;
+                    if (dma_access)
+                        dma_next <= int'(dma_id)+1 >= N_DMA ? '0 : dma_id + 1'b1;
+                end
+            end
+            assign lram_ack[c] = dma_read_q | (dma_write ? dma_take : '0);
+            assign lram_reply[c] = lram_dq;
+
+            // Use one address for both reads and writes on the data port.
+            // Invalid DMA offsets must never wrap around to the boot vector.
+            wire cpu_port = !loader && !cctrl_ld_we && !dma_access;
+            wire [LAW-1:0] data_addr = loader ? load_addr[LAW-1:0] :
+                                       cctrl_ld_we ? cctrl_load_addr[LAW-1:0] :
+                                       dma_access ? dma_sram_offset[dma_id][LAW-1:0] :
+                                       dmem_addr[c][LAW-1:0];
+            wire [XLEN-1:0] data_in = loader ? load_wdata : cctrl_ld_we ? cctrl_wd :
+                                       dma_access ? dma_sram_wdata[dma_id] : dmem_wdata[c];
+            wire data_we = loader || cctrl_ld_we || (dma_write && dma_in_range) ||
+                           (cpu_port && ram_sel && dmem_we[c]);
+            wire lram_wr_same = data_we && (data_addr == imem_addr[c][LAW-1:0]);
+            wire lram_ihit = lram_iv && (lram_ia == imem_addr[c][LAW-1:0]) && !lram_wr_same;
 
             always_ff @(posedge clk) begin
-                if (load_we && int'(load_core) == c) begin
-                    lram[load_addr[LAW-1:0]] <= load_wdata;
-                end else if (cctrl_ld_we) begin
-                    lram[cctrl_load_addr[LAW-1:0]] <= cctrl_wd;
-                end else if (ram_sel && dmem_we[c]) begin
-                    lram[dmem_addr[c][LAW-1:0]] <= dmem_wdata[c];
-                end
+                if (data_we) lram[data_addr] <= data_in;
                 lram_iq <= lram[imem_addr[c][LAW-1:0]];
-                lram_dq <= lram[dmem_addr[c][LAW-1:0]];
+                lram_dq <= dma_access && !dma_in_range ? '0 : lram[data_addr];
             end
 
             always_ff @(posedge clk or negedge core_rst_n) begin
@@ -424,7 +485,7 @@ module mayn_mp_soc #(
                 end else begin
                     lram_iv <= i_local && !lram_wr_same;
                     lram_ia <= imem_addr[c][LAW-1:0];
-                    if (ram_sel && !dmem_we[c]) begin
+                    if (cpu_port && ram_sel && !dmem_we[c]) begin
                         lram_dv <= !lram_dhit;
                         lram_da <= dmem_addr[c][LAW-1:0];
                     end else begin
@@ -506,7 +567,7 @@ module mayn_mp_soc #(
                         dmem_ready[c] = rem_is_dmem[c] && rem_ready_c[c];
                     end else begin
                         dmem_rdata[c] = lram_dq;
-                        dmem_ready[c] = dmem_we[c] ? 1'b1 : lram_dhit;
+                        dmem_ready[c] = dmem_we[c] ? cpu_port : lram_dhit;
                     end
                 end else if (d_remote) begin
                     dmem_rdata[c] = rem_rdata_c[c];
@@ -525,11 +586,35 @@ module mayn_mp_soc #(
         else        rr_ptr <= rr_ptr + 1'b1;
     end
 
+    // SRAM reads need two consecutive cycles. Advance priority on a
+    // completed word, keeping the same requester first until it is ready.
+    logic [CIDW-1:0] sram_next;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) sram_next <= '0;
+        else if (sram_gnt_v) begin
+            if (!sram_ready) sram_next <= sram_gnt_id;
+            else if (int'(sram_gnt_id) + 1 >= N_MASTERS) sram_next <= '0;
+            else sram_next <= sram_gnt_id + 1'b1;
+        end
+    end
+    always_comb begin
+        sram_gnt_v = 1'b0;
+        sram_gnt_id = '0;
+        for (int i = 0; i < N_MASTERS; i++) begin
+            int idx;
+            idx = int'(sram_next) + i;
+            if (idx >= N_MASTERS) idx -= N_MASTERS;
+            if (!sram_gnt_v && rem_req[idx] && rem_tile[idx] == 12'h100) begin
+                sram_gnt_v = 1'b1;
+                sram_gnt_id = CIDW'(idx);
+            end
+        end
+    end
+
     // Per-tile round-robin arbitration helper
     always_comb begin
         int idx_i;
         logic [CIDW-1:0] idx;
-        sram_gnt_v   = 1'b0; sram_gnt_id   = '0;
         shuart_gnt_v = 1'b0; shuart_gnt_id = '0;
         sd_gnt_v     = 1'b0; sd_gnt_id     = '0;
         fb_gnt_v     = 1'b0; fb_gnt_id     = '0;
@@ -548,7 +633,6 @@ module mayn_mp_soc #(
             if (idx_i >= N_MASTERS) idx_i = idx_i - N_MASTERS;
             idx = CIDW'(idx_i);
             if (rem_req[idx]) begin
-                if (!sram_gnt_v   && rem_tile[idx] == 12'h100) begin sram_gnt_v   = 1'b1; sram_gnt_id   = idx; end
                 if (!shuart_gnt_v && rem_tile[idx] == 12'h300) begin shuart_gnt_v = 1'b1; shuart_gnt_id = idx; end
                 if (!sd_gnt_v     && rem_tile[idx] == 12'h400) begin sd_gnt_v     = 1'b1; sd_gnt_id     = idx; end
                 for (int dm1 = 0; dm1 < N_DMA; dm1++) begin
@@ -600,15 +684,6 @@ module mayn_mp_soc #(
             end
         end
     end
-
-    // DMA Engines (Tiles 0x500..0x500+N_DMA-1) as autonomous masters on rem_* tile fabric
-    logic [XLEN-1:0] dma_reg_rdata [0:N_DMA_A-1];
-    logic            dma_reg_ready [0:N_DMA_A-1];
-    logic            dma_sram_req  [0:N_DMA_A-1];
-    logic            dma_sram_we   [0:N_DMA_A-1];
-    logic [15:0]     dma_sram_tile [0:N_DMA_A-1];
-    logic [XLEN-1:0] dma_sram_offset [0:N_DMA_A-1];
-    logic [XLEN-1:0] dma_sram_wdata  [0:N_DMA_A-1];
 
     // Shared SRAM (Tile 0x100)
     wire sram_req     = sram_gnt_v;
@@ -988,7 +1063,7 @@ module mayn_mp_soc #(
             if (ri == cursor) begin rclass = 16'h0005; rtile = 16'h0400; rcaps = 32'h1; rpolicy = 32'h1; rcapacity = XLEN'(512); end
             cursor += 1;
         end
-        if (ri >= cursor && ri < cursor + N_DMA) begin rclass = 16'h0006; rinst = 16'(ri-cursor); rtile = 16'(1280 + ri-cursor); rcaps = 32'h3; rpolicy = 32'h1; end
+        if (ri >= cursor && ri < cursor + N_DMA) begin rclass = 16'h0006; rinst = 16'(ri-cursor); rtile = 16'(1280 + ri-cursor); rcaps = 32'h7; rpolicy = 32'h1; end
         cursor += N_DMA;
         if (ri >= cursor && ri < cursor + N_DIV) begin rclass = 16'h0007; rinst = 16'(ri-cursor); rtile = 16'(1536 + ri-cursor); rcaps = 32'h1; rpolicy = 32'h1; end
         cursor += N_DIV;
@@ -1068,6 +1143,12 @@ module mayn_mp_soc #(
                 rem_rdata_c[c2] = sys_rdata;
                 rem_ready_c[c2] = 1'b1;
             end else begin
+                for (int lc = 0; lc < N_CORES; lc++) begin
+                    if (c2 >= DMA_MID_BASE && lram_ack[lc][c2-DMA_MID_BASE]) begin
+                        rem_rdata_c[c2] = lram_reply[lc];
+                        rem_ready_c[c2] = 1'b1;
+                    end
+                end
                 for (int dm2 = 0; dm2 < N_DMA; dm2++) begin
                     if (dma_gnt_v[dm2] && (int'(dma_gnt_id[dm2]) == c2)) begin
                         rem_rdata_c[c2] = dma_reg_rdata[dm2];

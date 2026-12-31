@@ -1,5 +1,5 @@
 // Synthesizable Parameterized MAYN DMA Engine (Tile 0x500, XLEN = 32 or 64)
-// Performs autonomous COPY (cmd=1) or FILL (cmd=2) inside Shared SRAM while cores execute.
+// Performs autonomous COPY (cmd=1) or FILL (cmd=2) between tiles while cores execute.
 
 module mayn_dma #(
     parameter int XLEN = 32

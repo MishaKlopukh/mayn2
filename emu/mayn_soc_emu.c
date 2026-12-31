@@ -98,7 +98,7 @@ typedef struct {
 
 static uint32_t resource_count(const soc_t *soc) {
     return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
-           1 + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus + soc->has_eth +
+           soc->n_dmas + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus + soc->has_eth +
            soc->n_bitops + soc->has_rng;
 }
 
@@ -126,7 +126,9 @@ static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
     RANGE_DESC(soc->n_mailboxes, 3, TILE_MAILBOX_BASE, 4, 1, 64);
     RANGE_DESC(soc->n_uarts, 4, TILE_SHARED_UART, 0, 4, 0);
     RANGE_DESC(soc->n_blks, 5, TILE_BLK_DEV, 1, 1, 256);
-    RANGE_DESC(1, 6, TILE_DMA, 3, 1, 0);
+    /* The emulator routes DMA to core-local RAM by core ID as well as
+     * to shared memory and peripherals. RTL without that route reports 3. */
+    RANGE_DESC(soc->n_dmas, 6, TILE_DMA, 7, 1, 0);
     RANGE_DESC(soc->n_divs, 7, TILE_DIV_BASE, 1, 1, 0);
     RANGE_DESC(soc->n_fpus, 8, TILE_FPU_BASE, 1, 1, 0);
     RANGE_DESC(1, 9, TILE_FB, 0, 4, ((uint32_t)soc->fb.width | ((uint32_t)soc->fb.height << 16)));

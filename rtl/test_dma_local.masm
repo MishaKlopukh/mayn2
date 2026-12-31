@@ -1,0 +1,82 @@
+// Four-core SoC, three DMA controllers. Exercise simultaneous reads of
+// different addresses on core 0 while its CPU also uses the data port.
+.org 0
+.word main
+.include "../std/soc.masm"
+.const D0 WIN_SIZE * 2
+.const D1 WIN_SIZE * 3
+.const D2 WIN_SIZE * 4
+.const SYS WIN_SIZE * 5
+.const LEN 512
+
+.macro MAP idx, tile
+    idx ~> MUX_IDX
+    tile ~> MUX_TILE
+    0 ~> MUX_OFFSET
+    1 ~> MUX_CTRL
+.endm
+
+.macro COPY base, st, src, dt, dst
+    st ~> base + 6
+    dt ~> base + 7
+    src ~> base + 0
+    dst ~> base + 1
+    LEN ~> base + 2
+    1 ~> base + 3
+.endm
+
+.macro WAIT_ALL
+    #D0 + 5 ~> RA
+    #D1 + 5 ~> RA
+    #D2 + 5 ~> RA
+.endm
+
+.org 0x40
+scratch: .word 0
+main:
+    MAP 1, 0x500
+    MAP 2, 0x501
+    MAP 3, 0x502
+    MAP 4, TILE_SYSCTRL
+    1 ~> SYS + 0x120
+    1 ~> SYS + 0x140
+    1 ~> SYS + 0x160
+    'A' ~> 0x2000
+    'B' ~> 0x21ff
+    'C' ~> 0x3000
+    'D' ~> 0x31ff
+    'E' ~> 0x4000
+    'F' ~> 0x41ff
+    COPY D0, 0, 0x2000, 1, 0x5000
+    COPY D1, 0, 0x3000, 2, 0x5000
+    COPY D2, 0, 0x4000, 3, 0x5000
+    'X' ~> scratch
+    PUTC #scratch
+    // All three BUSY bits must still be set.
+    ADD #D0 + 4, '0', RA
+    PUTC #RA
+    ADD #D1 + 4, '0', RA
+    PUTC #RA
+    ADD #D2 + 4, '0', RA
+    PUTC #RA
+    WAIT_ALL
+
+    COPY D0, 1, 0x5000, 0x100, 0x1000
+    COPY D1, 2, 0x5000, 0x100, 0x2000
+    COPY D2, 3, 0x5000, 0x100, 0x3000
+    WAIT_ALL
+    COPY D0, 0x100, 0x1000, 0, 0x6000
+    COPY D1, 0x100, 0x2000, 0, 0x7000
+    COPY D2, 0x100, 0x3000, 0, 0x8000
+    WAIT_ALL
+    PUTC #0x6000
+    PUTC #0x61ff
+    PUTC #0x7000
+    PUTC #0x71ff
+    PUTC #0x8000
+    PUTC #0x81ff
+    PUTC '\n'
+    0 ~> SYS + 0x120
+    0 ~> SYS + 0x140
+    0 ~> SYS + 0x160
+    HALT

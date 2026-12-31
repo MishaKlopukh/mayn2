@@ -129,7 +129,7 @@ The core decodes region selectors in bits 55:48 on MAYN64 and 23:20 on MAYN32. S
 | `0x300` | **Shared UART** | Both | `0x00`: `TX` (W), `0x01`: `RX` (R), `0x02`: `STATUS` (R). Allows worker cores to print to console. |
 | `0x380` | **Shared System Control** | Both | Global header at `0x0000`, per-core blocks at `0x0100 + k*0x20`, and resource descriptors at `0x1000 + i*8`; details below. |
 | `0x400` | **Storage** | Both | **Emu (`mod_blk`, high-level LBA):** `0x00`: `BLK_LBA` (R/W), `0x01`: `BLK_CMD` (W: `1`=READ, `2`=WRITE), `0x02`: `BLK_STATUS` (R: `0`=OK), `0x03`: `BLK_COUNT` (R), `0x100..0x1FF`: 256-word block buffer. **RTL (`mayn_spi_sd`, raw MicroSD SPI):** `0x00`: `SD_STATUS`, `0x01`: `SD_CS`, `0x02`: `SD_CLKDIV`, `0x03`: `SD_XFER` (8-bit Mode-0 SPI, stalls on read until done), `0x100..0x17F`: 512B sector buffer. |
-| `0x500` | **DMA Engine** | Both | `0x00`: `DMA_SRC`, `0x01`: `DMA_DST`, `0x02`: `DMA_LEN`, `0x03`: `DMA_VAL` (fill value), `0x04`: `DMA_CTRL` (`1`=COPY, `2`=FILL), `0x05`: `DMA_STATUS` (`0`=idle, `1`=busy). Runs autonomously on idle Shared SRAM cycles. |
+| `0x500..0x507` | **DMA engines** | Both | Word offsets 0 and 1 hold the source and destination. Offset 0 also holds the fill value. Write length to 2 and command to 3 (`1` copy, `2` fill). Read 4 for busy or 5 to wait. Offsets 6 and 7 select source and destination tiles. |
 | `0x600..0x607` | **Divider** | Both | `0x00`: `DIV_A`, `0x01`: `DIV_B`, `0x04`: `UDIV`, `0x05`: `UMOD`, `0x06`: `SDIV`, `0x07`: `SMOD`. Iterative radix-2 in RTL (stalls `ready` until done). Up to 8 instances (`-D` in emu, `N_DIV` in RTL). |
 | `0x700..0x707` | **IEEE-754 FPU** | Both | `0x00`: `FPU_A`, `0x01`: `FPU_B` (32-bit IEEE-754 bits), `0x04`: `FADD`, `0x05`: `FSUB`, `0x06`: `FMUL`, `0x07`: `FDIV`, `0x08`: `ITOF`, `0x09`: `FTOI`, `0x0A`: `FEQ`, `0x0B`: `FLT`. Optional independent `/2` CDC clock domain in RTL. Up to 8 instances (`-F` in emu, `N_FPU` in RTL). |
 | `0x800` | **Display FB + 2D Blitter** | Both | `0x00`: `WIDTH` (256), `0x01`: `HEIGHT` (192), `0x02`: `CTRL` (`1`=PRESENT, `2`=CLEAR, `3`=FILL_RECT, `4`=DRAW_CHAR), `0x03`: `FRAME`, `0x04..0x0A`: `X`, `Y`, `W`, `H`, `COLOR`, `BG` (bit24=transparent), `CHAR`. `0x0100..0xC0FF`: Direct 256×192 VRAM. Configurable `COLOR_BITS` in RTL (`8`=RGB332/48KB, `16`=RGB565/96KB, `24`=RGB888/144KB) + 8×8 font ROM + 640×480@60Hz scanout. |
@@ -140,6 +140,24 @@ The core decodes region selectors in bits 55:48 on MAYN64 and 23:20 on MAYN32. S
 | `0xB00..0xF00` | **Expansion / Custom** | Catalog | Reserved in `soc/catalog.toml` for Audio (`0xB00`), GPIO/I²C (`0xB80`), Ethernet (`0xC00`), NPU (`0xE00`), and user `[[custom]]` tiles (`0xF00+`). |
 
 ---
+
+### DMA routing and arbitration
+
+MSYS publishes a class 6 descriptor for each controller. Capability bits
+`0x1`, `0x2`, and `0x4` indicate copy, fill, and local RAM access. Both tile
+selectors reset to shared SRAM (`0x100`). A core ID selects raw local RAM,
+including while that core is held in software reset. These accesses bypass
+the CPU's local MMIO and portal decoder. Use offsets below `LOCAL_WORDS`.
+
+Each core has its own round-robin DMA arbiter on the data port. The loader
+has priority, and a waiting CPU gets the next turn after a DMA access.
+The instruction port stays independent. Shared SRAM rotates priority after
+each completed word so a synchronous read retains its grant through the response.
+
+`make rtl-mp` builds the four-core Verilator model with three controllers
+and simulated block storage. Set `MP_DMA` to change the controller count.
+`make test-dma-local` checks three concurrent copies and their return data
+on both word sizes. FPGA builds use the configured `N_DMA` value.
 
 ## 6. Boot & Multi-Core Bring-Up Architecture
 
