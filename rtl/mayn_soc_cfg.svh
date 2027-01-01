@@ -13,6 +13,7 @@
 `define MAYN_CFG_N_FPU          1
 `define MAYN_CFG_N_XALU         0
 `define MAYN_CFG_N_BITOP        1
+`define MAYN_CFG_N_FIELDMUL     1
 `define MAYN_CFG_N_RNG          1
 `define MAYN_CFG_HAS_LOCAL_MUL  1'b1
 `define MAYN_CFG_PIPE_LOCAL_MUL 1'b0

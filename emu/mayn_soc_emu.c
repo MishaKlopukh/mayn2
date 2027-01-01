@@ -1,6 +1,7 @@
 #include "mayn_core.h"
 #include "mod_alu.h"
 #include "mod_bitop.h"
+#include "mod_fieldmul.h"
 #include "mod_rng.h"
 #include "mod_blk.h"
 #include "mod_div.h"
@@ -38,6 +39,7 @@
 #define TILE_ETH            0xC00
 #define TILE_BITOP_BASE     0xD00
 #define TILE_RNG        0xD40
+#define TILE_FIELDMUL    0xD50
 
 typedef struct {
     mayn_word_t vec;
@@ -87,6 +89,8 @@ typedef struct {
     uint32_t        n_xalus;
     mod_bitop_t     bitops[MAX_COMP_TILES];
     uint32_t        n_bitops;
+    mod_fieldmul_t  fieldmul;
+    uint32_t        has_fieldmul;
     mod_rng_t   rng;
     uint32_t        has_rng;
     mod_input_t     input;
@@ -100,7 +104,7 @@ typedef struct {
 static uint32_t resource_count(const soc_t *soc) {
     return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
            soc->n_dmas + soc->n_divs + soc->n_fpus + soc->has_fb + soc->has_input + soc->n_xalus + soc->has_eth +
-           soc->n_bitops + soc->has_rng;
+           soc->n_bitops + soc->has_rng + soc->has_fieldmul;
 }
 
 static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
@@ -138,6 +142,7 @@ static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
     RANGE_DESC(soc->has_eth, 12, TILE_ETH, 4, 4, 1536);
     RANGE_DESC(soc->n_bitops, 13, TILE_BITOP_BASE, (MAYN_BITS == 64) ? 0x1F : 0x0F, 1, 0);
     RANGE_DESC(soc->has_rng, 14, TILE_RNG, RNG_CAP_OS, 4, 32);
+    RANGE_DESC(soc->has_fieldmul, 15, TILE_FIELDMUL, 3, 1, 0);
 #undef RANGE_DESC
 }
 
@@ -228,6 +233,8 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
         st = mod_eth_read(&soc->eth, offset, val);
     } else if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
         st = mod_bitop_read(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
+    } else if (tile == TILE_FIELDMUL && soc->has_fieldmul) {
+        st = mod_fieldmul_read(&soc->fieldmul, offset, val);
     } else if (tile == TILE_RNG && soc->has_rng) {
         st = mod_rng_read(&soc->rng, offset, val);
     } else if (tile < soc->n_cores && offset < soc->tiles[tile].local_cells) {
@@ -327,6 +334,8 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
         st = mod_eth_write(&soc->eth, offset, val);
     } else if (tile >= TILE_BITOP_BASE && tile < TILE_BITOP_BASE + soc->n_bitops) {
         st = mod_bitop_write(&soc->bitops[tile - TILE_BITOP_BASE], offset, val);
+    } else if (tile == TILE_FIELDMUL && soc->has_fieldmul) {
+        st = mod_fieldmul_write(&soc->fieldmul, offset, val);
     } else if (tile < soc->n_cores && offset < soc->tiles[tile].local_cells) {
         __atomic_store_n(&soc->tiles[tile].local_ram[offset], val, __ATOMIC_RELAXED);
         st = BUS_OK;
@@ -595,6 +604,7 @@ int main(int argc, char **argv) {
     uint32_t n_xalus = 0;
     uint32_t n_bitops = 1;
     uint32_t has_rng = 1;
+    uint32_t has_fieldmul = 1;
     int graphics = -1, input = -1, gui_explicit = 0;
     uint64_t small_core_mask = 0;
 #if MAYN_BITS == 32
@@ -646,6 +656,7 @@ int main(int argc, char **argv) {
                 else if (sscanf(ln, "MOD_ps2=%lu", &v) == 1) input = v != 0;
                 else if (sscanf(ln, "EMU_GUI=%lu", &v) == 1 && !gui_explicit) gui = v != 0;
                 else if (sscanf(ln, "MOD_rng=%lu", &v) == 1) has_rng = v != 0;
+                else if (sscanf(ln, "MOD_fieldmul=%lu", &v) == 1) has_fieldmul = v != 0;
                 else if (sscanf(ln, "MOD_eth-mac=%lu", &v) == 1 && !net_mode_explicit) {
                     if (v == 0) net_mode = "none";
                     else if (strcmp(net_mode, "none") == 0) net_mode = "nat";
@@ -722,11 +733,13 @@ int main(int argc, char **argv) {
     soc->n_xalus = n_xalus;
     soc->n_bitops = n_bitops;
     soc->has_rng = has_rng;
+    soc->has_fieldmul = has_fieldmul;
     if (has_rng) mod_rng_init(&soc->rng);
     for (uint32_t i = 0; i < n_divs; i++) mod_div_init(&soc->divs[i]);
     for (uint32_t i = 0; i < n_fpus; i++) mod_fpu_init(&soc->fpus[i]);
     for (uint32_t i = 0; i < n_xalus; i++) mod_alu_init(&soc->xalus[i]);
     for (uint32_t i = 0; i < n_bitops; i++) mod_bitop_init(&soc->bitops[i]);
+    mod_fieldmul_init(&soc->fieldmul);
     /* An explicit module setting wins over display/output requests. Otherwise
      * -G and --fb-out opt into graphics; a plain headless boot has no tiles. */
     soc->has_fb = graphics < 0 ? (gui || fb_out_path != NULL) : graphics;
