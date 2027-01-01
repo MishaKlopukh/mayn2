@@ -90,6 +90,7 @@ typedef struct {
     mod_rng_t   rng;
     uint32_t        has_rng;
     mod_input_t     input;
+    uint32_t        has_fb, has_input;
     mod_fb_t        fb;
     mod_eth_t       eth;
     uint32_t        has_eth;
@@ -98,7 +99,7 @@ typedef struct {
 
 static uint32_t resource_count(const soc_t *soc) {
     return soc->n_cores + 1 + soc->n_mailboxes + soc->n_uarts + soc->n_blks +
-           soc->n_dmas + soc->n_divs + soc->n_fpus + 1 + 1 + soc->n_xalus + soc->has_eth +
+           soc->n_dmas + soc->n_divs + soc->n_fpus + soc->has_fb + soc->has_input + soc->n_xalus + soc->has_eth +
            soc->n_bitops + soc->has_rng;
 }
 
@@ -131,8 +132,8 @@ static void resource_desc(const soc_t *soc, uint32_t index, uint32_t *class_id,
     RANGE_DESC(soc->n_dmas, 6, TILE_DMA, 7, 1, 0);
     RANGE_DESC(soc->n_divs, 7, TILE_DIV_BASE, 1, 1, 0);
     RANGE_DESC(soc->n_fpus, 8, TILE_FPU_BASE, 1, 1, 0);
-    RANGE_DESC(1, 9, TILE_FB, 0, 4, ((uint32_t)soc->fb.width | ((uint32_t)soc->fb.height << 16)));
-    RANGE_DESC(1, 10, TILE_INPUT, 4, 4, 0);
+    RANGE_DESC(soc->has_fb, 9, TILE_FB, 0, 4, ((uint32_t)soc->fb.width | ((uint32_t)soc->fb.height << 16)));
+    RANGE_DESC(soc->has_input, 10, TILE_INPUT, 4, 4, 0);
     RANGE_DESC(soc->n_xalus, 11, TILE_XALU_BASE, 1, 1, 0);
     RANGE_DESC(soc->has_eth, 12, TILE_ETH, 4, 4, 1536);
     RANGE_DESC(soc->n_bitops, 13, TILE_BITOP_BASE, (MAYN_BITS == 64) ? 0x1F : 0x0F, 1, 0);
@@ -219,9 +220,9 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
         st = mod_fpu_read(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
     } else if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
         st = mod_alu_read(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
-    } else if (tile == TILE_FB) {
+    } else if (tile == TILE_FB && soc->has_fb) {
         st = mod_fb_read(&soc->fb, offset, val);
-    } else if (tile == TILE_INPUT) {
+    } else if (tile == TILE_INPUT && soc->has_input) {
         st = mod_input_read(&soc->input, offset, val);
     } else if (tile == TILE_ETH && soc->has_eth) {
         st = mod_eth_read(&soc->eth, offset, val);
@@ -318,9 +319,9 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
         st = mod_fpu_write(&soc->fpus[tile - TILE_FPU_BASE], offset, val);
     } else if (tile >= TILE_XALU_BASE && tile < TILE_XALU_BASE + soc->n_xalus) {
         st = mod_alu_write(&soc->xalus[tile - TILE_XALU_BASE], offset, val);
-    } else if (tile == TILE_FB) {
+    } else if (tile == TILE_FB && soc->has_fb) {
         st = mod_fb_write(&soc->fb, offset, val);
-    } else if (tile == TILE_INPUT) {
+    } else if (tile == TILE_INPUT && soc->has_input) {
         st = mod_input_write(&soc->input, offset, val);
     } else if (tile == TILE_ETH && soc->has_eth) {
         st = mod_eth_write(&soc->eth, offset, val);
@@ -572,7 +573,7 @@ static void usage(const char *prog) {
             "  -c <id>:<file>    Load binary into specific core\n"
             "  -B <disk.img>     Attach persistent block device (tile 0x400)\n"
             "  -N <mode>         Ethernet (nat[:hostport:guestport[,hostport:guestport]]|loopback|udp:lport:host:rport|none)\n"
-            "  -G                Open live SDL2 display window (tile 0x800/0x900)\n"
+            "  -G                Enable graphics and SDL2 window (unless MOD_fb=0)\n"
             "  --fb-out <f.ppm>  Save rendered framebuffer to PPM on exit\n"
             "  --max-cycles <N>  Stop after N ticks (0 = unlimited)\n"
             "  -d                Dump all cores' registers on halt\n"
@@ -594,6 +595,7 @@ int main(int argc, char **argv) {
     uint32_t n_xalus = 0;
     uint32_t n_bitops = 1;
     uint32_t has_rng = 1;
+    int graphics = -1, input = -1, gui_explicit = 0;
     uint64_t small_core_mask = 0;
 #if MAYN_BITS == 32
     mayn_word_t local_cells = 65536;
@@ -640,6 +642,9 @@ int main(int argc, char **argv) {
                 else if (sscanf(ln, "MOD_fpu=%lu", &v) == 1) n_fpus = (uint32_t)v;
                 else if (sscanf(ln, "MOD_xalu=%lu", &v) == 1) n_xalus = (uint32_t)v;
                 else if (sscanf(ln, "MOD_bitop=%lu", &v) == 1) n_bitops = (uint32_t)v;
+                else if (sscanf(ln, "MOD_fb=%lu", &v) == 1) graphics = v != 0;
+                else if (sscanf(ln, "MOD_ps2=%lu", &v) == 1) input = v != 0;
+                else if (sscanf(ln, "EMU_GUI=%lu", &v) == 1 && !gui_explicit) gui = v != 0;
                 else if (sscanf(ln, "MOD_rng=%lu", &v) == 1) has_rng = v != 0;
                 else if (sscanf(ln, "MOD_eth-mac=%lu", &v) == 1 && !net_mode_explicit) {
                     if (v == 0) net_mode = "none";
@@ -658,7 +663,7 @@ int main(int argc, char **argv) {
             else i++;
         }
         else if (strcmp(argv[i], "-N") == 0 && i + 1 < argc) { net_mode = argv[++i]; net_mode_explicit = 1; }
-        else if (strcmp(argv[i], "-G") == 0) gui = 1;
+        else if (strcmp(argv[i], "-G") == 0) { gui = 1; gui_explicit = 1; }
         else if (strcmp(argv[i], "--fb-out") == 0 && i + 1 < argc) fb_out_path = argv[++i];
         else if (strcmp(argv[i], "--max-cycles") == 0 && i + 1 < argc) max_cycles = strtoull(argv[++i], NULL, 0);
         else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
@@ -722,8 +727,18 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < n_fpus; i++) mod_fpu_init(&soc->fpus[i]);
     for (uint32_t i = 0; i < n_xalus; i++) mod_alu_init(&soc->xalus[i]);
     for (uint32_t i = 0; i < n_bitops; i++) mod_bitop_init(&soc->bitops[i]);
-    mod_input_init(&soc->input);
-    mod_fb_init(&soc->fb, gui, fb_out_path, &soc->input);
+    /* An explicit module setting wins over display/output requests. Otherwise
+     * -G and --fb-out opt into graphics; a plain headless boot has no tiles. */
+    soc->has_fb = graphics < 0 ? (gui || fb_out_path != NULL) : graphics;
+    soc->has_input = input < 0 ? soc->has_fb : input;
+    if (!soc->has_fb && (gui || fb_out_path)) {
+        fprintf(stderr, "mayn_soc_emu: graphics disabled by MOD_fb=0\n");
+        gui = 0;
+        fb_out_path = NULL;
+    }
+    if (soc->has_input) mod_input_init(&soc->input);
+    if (soc->has_fb) mod_fb_init(&soc->fb, gui, fb_out_path,
+                                soc->has_input ? &soc->input : NULL);
     soc->fb.defer_sdl = (soc->n_threads > 1) ? 1 : 0;
     if (strcmp(net_mode, "none") == 0) {
         soc->has_eth = 0;
@@ -910,7 +925,7 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < n_cores; i++) free(soc->tiles[i].local_ram);
     if (soc->has_eth) mod_eth_close(&soc->eth);
     if (soc->has_rng) mod_rng_close(&soc->rng);
-    mod_fb_close(&soc->fb);
+    if (soc->has_fb) mod_fb_close(&soc->fb);
     for (uint32_t i = 0; i < soc->n_blks; i++) mod_blk_close(&soc->blks[i]);
     mod_sram_free(&soc->shared_sram);
     free(soc);

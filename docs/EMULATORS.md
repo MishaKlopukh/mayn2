@@ -48,4 +48,14 @@ The emulator is ISA-functional: `mayn_core` and `mayn_core_small` execute identi
 | `--fb-out <path.ppm>` | Export framebuffer (`Tile 0x800`) to a PPM image on halt |
 | `-d` / `-t` | Dump registers on halt / trace instructions |
 
+Graphics modules are optional. With no graphics settings or flags, the
+emulator exposes neither framebuffer nor input tiles. `-G` or `--fb-out`
+enables them by default. The same `--cfg` file supports `MOD_fb=0/1` and
+`MOD_ps2=0/1`; omitted input follows the framebuffer. An explicit `MOD_fb=0`
+removes the framebuffer's resource descriptor and bus mapping even if `-G`
+or `--fb-out` is supplied. `MOD_fb=1` supports headless rendering.
+`EMU_GUI=1` opens the SDL window from configuration; `-G` overrides
+`EMU_GUI=0` regardless of option order. Maynix's default auto boot profile
+starts the desktop when both display and input hardware are present.
+
 See [docs/ARCHITECTURE.md](ARCHITECTURE.md) for the full Tile & Register Map and [docs/RTL_AND_FPGA.md](RTL_AND_FPGA.md) for the cycle-accurate Verilator RTL simulator (`mayn32_mp_rtl` / `mayn64_mp_rtl`).

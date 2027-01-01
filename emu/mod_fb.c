@@ -209,12 +209,14 @@ void mod_fb_poll(mod_fb_t *fb) {
         fb->pending_present = 0;
         fb_sdl_present(fb);
     }
-    if (!fb->sdl_win || !fb->input) return;
+    if (!fb->sdl_win) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_QUIT) {
             fb->quit_requested = 1;
-            mod_input_push(fb->input, ((uint32_t)EV_QUIT << 24));
+            if (fb->input) mod_input_push(fb->input, ((uint32_t)EV_QUIT << 24));
+        } else if (!fb->input) {
+            continue;
         } else if (e.type == SDL_TEXTINPUT) {
             for (const char *p = e.text.text; *p; p++) {
                 unsigned char ch = (unsigned char)*p;
