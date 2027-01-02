@@ -3,7 +3,8 @@
 #include "mod_bitop.h"
 #include "mod_fieldmul.h"
 #include "mod_rng.h"
-#include "mod_blk.h"
+#include "mod_spi.h"
+#include "mod_spi_sd_dev.h"
 #include "mod_div.h"
 #include "mod_dma.h"
 #include "mod_eth.h"
@@ -77,7 +78,8 @@ typedef struct {
     mod_mailbox_t   mailboxes[MAX_MAILBOXES];
     uint32_t        n_mailboxes;
     uint32_t        n_uarts;
-    mod_blk_t       blks[MAX_COMP_TILES];
+    mod_spi_t       blks[MAX_COMP_TILES];
+    sd_spi_dev_t    sd_devs[MAX_COMP_TILES];
     uint32_t        n_blks;
     mod_dma_t       dmas[MAX_COMP_TILES];
     uint32_t        n_dmas;
@@ -216,7 +218,7 @@ static bus_status_t route_tile_read(soc_t *soc, mayn_word_t tile, mayn_word_t of
             *val = 0;
         }
     } else if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
-        st = mod_blk_read(&soc->blks[tile - TILE_BLK_DEV], offset, val);
+        st = mod_spi_read(&soc->blks[tile - TILE_BLK_DEV], offset, val);
     } else if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
         st = mod_dma_read(&soc->dmas[tile - TILE_DMA], offset, val);
     } else if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
@@ -317,7 +319,7 @@ static bus_status_t route_tile_write(soc_t *soc, mayn_word_t tile, mayn_word_t o
             }
         }
     } else if (tile >= TILE_BLK_DEV && tile < TILE_BLK_DEV + soc->n_blks) {
-        st = mod_blk_write(&soc->blks[tile - TILE_BLK_DEV], offset, val);
+        st = mod_spi_write(&soc->blks[tile - TILE_BLK_DEV], offset, val);
     } else if (tile >= TILE_DMA && tile < TILE_DMA + soc->n_dmas) {
         st = mod_dma_write(&soc->dmas[tile - TILE_DMA], offset, val);
     } else if (tile >= TILE_DIV_BASE && tile < TILE_DIV_BASE + soc->n_divs) {
@@ -720,7 +722,10 @@ int main(int argc, char **argv) {
     soc->win_size = win_size;
     if (n_blks == 0) n_blks = 1;
     soc->n_blks = n_blks;
-    for (uint32_t i = 0; i < n_blks; i++) mod_blk_init(&soc->blks[i], blk_paths[i]);
+    for (uint32_t i = 0; i < n_blks; i++) {
+        sd_spi_dev_init(&soc->sd_devs[i], blk_paths[i]);
+        mod_spi_init(&soc->blks[i], sd_spi_dev_xfer, &soc->sd_devs[i]);
+    }
     if (n_dmas > MAX_COMP_TILES) n_dmas = MAX_COMP_TILES;
     soc->n_dmas = n_dmas;
     for (uint32_t i = 0; i < soc->n_dmas; i++) mod_dma_init(&soc->dmas[i]);
@@ -939,7 +944,7 @@ int main(int argc, char **argv) {
     if (soc->has_eth) mod_eth_close(&soc->eth);
     if (soc->has_rng) mod_rng_close(&soc->rng);
     if (soc->has_fb) mod_fb_close(&soc->fb);
-    for (uint32_t i = 0; i < soc->n_blks; i++) mod_blk_close(&soc->blks[i]);
+    for (uint32_t i = 0; i < soc->n_blks; i++) sd_spi_dev_close(&soc->sd_devs[i]);
     mod_sram_free(&soc->shared_sram);
     free(soc);
     return 0;

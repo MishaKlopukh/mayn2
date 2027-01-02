@@ -24,7 +24,17 @@ module mayn_eth #(
     input  logic [10:0]     offset,
     input  logic [XLEN-1:0] wdata,
     output logic [XLEN-1:0] rdata,
-    output logic            ready
+    output logic            ready,
+
+    // External byte-stream frame interface (PHY bridge on FPGA, host adapter in Verilator)
+    output logic            ext_tx_valid,
+    output logic [7:0]      ext_tx_data,
+    output logic            ext_tx_last,
+    input  logic            ext_tx_ready,
+    input  logic            ext_rx_valid,
+    input  logic [7:0]      ext_rx_data,
+    input  logic            ext_rx_last,
+    output logic            ext_rx_ready
 );
     localparam logic [10:0] REG_STATUS   = 11'h000;
     localparam logic [10:0] REG_CTRL     = 11'h001;
@@ -59,6 +69,10 @@ module mayn_eth #(
     logic        copy_busy;
     logic [8:0]  copy_idx;
     logic [8:0]  copy_words;
+    logic        tx_stream_busy;
+    logic [10:0] tx_stream_pos;
+    logic [10:0] rx_stream_pos;
+    logic [23:0] rx_word_acc;
 
     wire [10:0] tx_buf_off = offset - TX_BUF_BASE;
     wire [10:0] rx_buf_off = offset - RX_BUF_BASE;
@@ -71,7 +85,7 @@ module mayn_eth #(
         rx_ready ? 8'd1 : 8'd0,
         4'b0000,
         ctrl[2],      // bit 3: LOOPBACK
-        ~copy_busy,   // bit 2: TX_READY
+        ~(copy_busy | tx_stream_busy), // bit 2: TX_READY
         rx_ready,     // bit 1: RX_READY
         ctrl[0]       // bit 0: LINK_UP (enabled)
     };
@@ -79,22 +93,75 @@ module mayn_eth #(
     wire [10:0] tx_len_clamped = (wdata[10:0] > 11'd1536) ? 11'd1536 : wdata[10:0];
     wire [10:0] tx_words_calc  = (tx_len + 11'd3) >> 2;
 
+    // Big-endian byte extraction from tx_buf for external streaming
+    wire [31:0] tx_cur_word = tx_buf[tx_stream_pos[10:2]];
+    wire [7:0]  tx_cur_byte = (tx_stream_pos[1:0] == 2'd0) ? tx_cur_word[31:24] :
+                              (tx_stream_pos[1:0] == 2'd1) ? tx_cur_word[23:16] :
+                              (tx_stream_pos[1:0] == 2'd2) ? tx_cur_word[15:8]  :
+                                                             tx_cur_word[7:0];
+
+    assign ext_tx_valid = tx_stream_busy;
+    assign ext_tx_data  = tx_cur_byte;
+    assign ext_tx_last  = tx_stream_busy && (tx_stream_pos + 11'd1 >= tx_len);
+    assign ext_rx_ready = !rx_ready && !copy_busy && ctrl[0] && !ctrl[2];
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            ctrl      <= 32'h0000_0001; // ENABLE=1
-            tx_len    <= 11'd0;
-            rx_len    <= 11'd0;
-            rx_ready  <= 1'b0;
-            mac_lo    <= 32'h4159_4E01;
-            mac_hi    <= 16'h024D;
-            tx_cnt    <= 32'd0;
-            rx_cnt    <= 32'd0;
-            drop_cnt  <= 32'd0;
-            copy_busy <= 1'b0;
-            copy_idx  <= 9'd0;
-            copy_words<= 9'd0;
+            ctrl           <= 32'h0000_0001; // ENABLE=1
+            tx_len         <= 11'd0;
+            rx_len         <= 11'd0;
+            rx_ready       <= 1'b0;
+            mac_lo         <= 32'h4159_4E01;
+            mac_hi         <= 16'h024D;
+            tx_cnt         <= 32'd0;
+            rx_cnt         <= 32'd0;
+            drop_cnt       <= 32'd0;
+            copy_busy      <= 1'b0;
+            copy_idx       <= 9'd0;
+            copy_words     <= 9'd0;
+            tx_stream_busy <= 1'b0;
+            tx_stream_pos  <= 11'd0;
+            rx_stream_pos  <= 11'd0;
+            rx_word_acc    <= 24'd0;
         end else begin
-            if (copy_busy) begin
+            // External RX byte stream -> rx_buf
+            if (ext_rx_valid && ext_rx_ready) begin
+                case (rx_stream_pos[1:0])
+                    2'd0: rx_word_acc[23:16] <= ext_rx_data;
+                    2'd1: rx_word_acc[15:8]  <= ext_rx_data;
+                    2'd2: rx_word_acc[7:0]   <= ext_rx_data;
+                    2'd3: begin
+                        rx_buf[rx_stream_pos[10:2]] <= {rx_word_acc[23:0], ext_rx_data};
+                    end
+                endcase
+                if (ext_rx_last || rx_stream_pos == 11'd1535) begin
+                    if (rx_stream_pos[1:0] != 2'd3) begin
+                        rx_buf[rx_stream_pos[10:2]] <= {
+                            (rx_stream_pos[1:0] == 2'd0) ? ext_rx_data : rx_word_acc[23:16],
+                            (rx_stream_pos[1:0] == 2'd1) ? ext_rx_data : (rx_stream_pos[1:0] > 2'd1 ? rx_word_acc[15:8] : 8'd0),
+                            (rx_stream_pos[1:0] == 2'd2) ? ext_rx_data : 8'd0,
+                            8'd0
+                        };
+                    end
+                    rx_ready      <= 1'b1;
+                    rx_len        <= rx_stream_pos + 11'd1;
+                    rx_cnt        <= rx_cnt + 32'd1;
+                    rx_stream_pos <= 11'd0;
+                end else begin
+                    rx_stream_pos <= rx_stream_pos + 11'd1;
+                end
+            end
+
+            if (tx_stream_busy) begin
+                if (ext_tx_ready) begin
+                    if (tx_stream_pos + 11'd1 >= tx_len) begin
+                        tx_stream_busy <= 1'b0;
+                        tx_stream_pos  <= 11'd0;
+                    end else begin
+                        tx_stream_pos <= tx_stream_pos + 11'd1;
+                    end
+                end
+            end else if (copy_busy) begin
                 rx_buf[copy_idx] <= tx_buf[copy_idx];
                 if (copy_idx + 9'd1 >= copy_words) begin
                     copy_busy <= 1'b0;
@@ -128,6 +195,9 @@ module mayn_eth #(
                                         end else begin
                                             drop_cnt <= drop_cnt + 32'd1;
                                         end
+                                    end else begin
+                                        tx_stream_busy <= 1'b1;
+                                        tx_stream_pos  <= 11'd0;
                                     end
                                 end else begin
                                     drop_cnt <= drop_cnt + 32'd1;

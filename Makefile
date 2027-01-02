@@ -10,7 +10,7 @@ SOC_SDL_LIBS  := $(SDL_LIBS)
 endif
 
 EMU_SRCS = emu/mayn_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c
-SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_bitop.c emu/mod_fieldmul.c emu/mod_rng.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_blk.c emu/mod_dma.c emu/mod_div.c emu/mod_fpu.c emu/mod_input.c emu/mod_fb.c emu/mod_eth.c
+SOC_SRCS = emu/mayn_soc_emu.c emu/mayn_core.c emu/mod_alu.c emu/mod_bitop.c emu/mod_fieldmul.c emu/mod_rng.c emu/mod_muxer.c emu/mod_timer.c emu/mod_uart.c emu/mod_mailbox.c emu/mod_sram.c emu/mod_spi.c emu/mod_dma.c emu/mod_div.c emu/mod_fpu.c emu/mod_input.c emu/mod_fb.c emu/mod_eth.c
 EMU_HDRS = $(wildcard emu/*.h)
 
 BINS = $(BUILD)/mayn_emu $(BUILD)/mayn32_emu $(BUILD)/mayn_soc_emu $(BUILD)/mayn32_soc_emu $(BUILD)/mayn_asm $(BUILD)/mayn_as $(BUILD)/mayn_cc $(BUILD)/mayn_cfg $(BUILD)/bin2hex
@@ -157,11 +157,11 @@ test-fieldmul-rtl: | $(BUILD)
 	$(BUILD)/mayn64_fieldmul_rtl
 
 rtl-mp: | $(BUILD)
-	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 -GN_DMA=$(MP_DMA) "-GSIM_BLK=1'b1" -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp32 \
-		-CFLAGS "-DMAYN_XLEN=32" --top-module mayn_mp_soc \
-		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn32_mp_rtl
-	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 -GN_DMA=$(MP_DMA) "-GSIM_BLK=1'b1" -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp64 \
-		-CFLAGS "-DMAYN_XLEN=64" --top-module mayn_mp_soc \
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=32 -GN_DMA=$(MP_DMA) -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp32 \
+		-CFLAGS "-DMAYN_XLEN=32 $(SOC_SDL_FLAGS)" -LDFLAGS "$(SOC_SDL_LIBS)" --top-module mayn_mp_soc \
+ 		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn32_mp_rtl
+	verilator --cc --exe --build -j 0 -Wall -GXLEN=64 -GN_DMA=$(MP_DMA) -GSHRAM_WORDS=2097152 --Mdir $(BUILD)/verilator_mp64 \
+		-CFLAGS "-DMAYN_XLEN=64 $(SOC_SDL_FLAGS)" -LDFLAGS "$(SOC_SDL_LIBS)" --top-module mayn_mp_soc \
 		$(MP_RTL_SRCS) rtl/tb_mayn_mp.cpp -o ../mayn64_mp_rtl
 
 rtl-mixed: | $(BUILD)

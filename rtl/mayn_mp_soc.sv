@@ -29,7 +29,6 @@ module mayn_mp_soc #(
     parameter bit HAS_PS2        = 1'b1,
     parameter bit HAS_SD         = 1'b1,
     parameter bit HAS_ETH        = 1'b1,
-    parameter bit SIM_BLK        = 1'b0,
     parameter     BOOT_HEX       = "",
     parameter     WORKER_HEX     = ""
 ) (
@@ -62,12 +61,15 @@ module mayn_mp_soc #(
     input  logic            sd_miso,
     output logic            sd_cs_n,
 
-    // Simulation Block Device Interface (Tile 0x400 when SIM_BLK=1)
-    output logic            blk_req,
-    output logic            blk_we,
-    output logic [9:0]      blk_offset,
-    output logic [XLEN-1:0] blk_wdata,
-    input  logic [XLEN-1:0] blk_rdata,
+    // External Ethernet Frame Stream Interface (Tile 0xC00)
+    output logic            eth_tx_valid,
+    output logic [7:0]      eth_tx_data,
+    output logic            eth_tx_last,
+    input  logic            eth_tx_ready,
+    input  logic            eth_rx_valid,
+    input  logic [7:0]      eth_rx_data,
+    input  logic            eth_rx_last,
+    output logic            eth_rx_ready,
 
     // External per-core RAM loader port (active while !rst_n)
     input  logic            load_we,
@@ -887,27 +889,7 @@ module mayn_mp_soc #(
     logic            sd_ready, fb_ready, ps2_ready, eth_ready;
 
     generate
-        if (SIM_BLK) begin : gen_sim_blk
-            /* verilator lint_off UNUSEDSIGNAL */
-            wire _unused_sd_miso = sd_miso;
-            /* verilator lint_on UNUSEDSIGNAL */
-            assign blk_req    = sd_gnt_v;
-            assign blk_we     = rem_we[sd_gnt_id];
-            assign blk_offset = rem_offset[sd_gnt_id][9:0];
-            assign blk_wdata  = rem_wdata[sd_gnt_id];
-            assign sd_rdata   = blk_rdata;
-            assign sd_ready   = 1'b1;
-            assign sd_sclk    = 1'b0;
-            assign sd_mosi    = 1'b1;
-            assign sd_cs_n    = 1'b1;
-        end else if (HAS_SD) begin : gen_sd
-            /* verilator lint_off UNUSEDSIGNAL */
-            wire _unused_blk_rdata = &{1'b0, blk_rdata};
-            /* verilator lint_on UNUSEDSIGNAL */
-            assign blk_req    = 1'b0;
-            assign blk_we     = 1'b0;
-            assign blk_offset = '0;
-            assign blk_wdata  = '0;
+        if (HAS_SD) begin : gen_sd
             mayn_spi_sd #(.XLEN(XLEN)) u_sd (
                 .clk     (clk),
                 .rst_n   (rst_n),
@@ -923,13 +905,6 @@ module mayn_mp_soc #(
                 .sd_cs_n (sd_cs_n)
             );
         end else begin : gen_no_sd
-            /* verilator lint_off UNUSEDSIGNAL */
-            wire _unused_blk_rdata = &{1'b0, blk_rdata};
-            /* verilator lint_on UNUSEDSIGNAL */
-            assign blk_req    = 1'b0;
-            assign blk_we     = 1'b0;
-            assign blk_offset = '0;
-            assign blk_wdata  = '0;
             assign sd_rdata = '0;
             assign sd_ready = 1'b1;
             assign sd_sclk  = 1'b0;
@@ -986,18 +961,30 @@ module mayn_mp_soc #(
 
         if (HAS_ETH) begin : gen_eth
             mayn_eth #(.XLEN(XLEN)) u_eth (
-                .clk    (clk),
-                .rst_n  (rst_n),
-                .req    (eth_gnt_v),
-                .we     (rem_we[eth_gnt_id]),
-                .offset (rem_offset[eth_gnt_id][10:0]),
-                .wdata  (rem_wdata[eth_gnt_id]),
-                .rdata  (eth_rdata),
-                .ready  (eth_ready)
+                .clk          (clk),
+                .rst_n        (rst_n),
+                .req          (eth_gnt_v),
+                .we           (rem_we[eth_gnt_id]),
+                .offset       (rem_offset[eth_gnt_id][10:0]),
+                .wdata        (rem_wdata[eth_gnt_id]),
+                .rdata        (eth_rdata),
+                .ready        (eth_ready),
+                .ext_tx_valid (eth_tx_valid),
+                .ext_tx_data  (eth_tx_data),
+                .ext_tx_last  (eth_tx_last),
+                .ext_tx_ready (eth_tx_ready),
+                .ext_rx_valid (eth_rx_valid),
+                .ext_rx_data  (eth_rx_data),
+                .ext_rx_last  (eth_rx_last),
+                .ext_rx_ready (eth_rx_ready)
             );
         end else begin : gen_no_eth
-            assign eth_rdata = '0;
-            assign eth_ready = 1'b1;
+            assign eth_rdata    = '0;
+            assign eth_ready    = 1'b1;
+            assign eth_tx_valid = 1'b0;
+            assign eth_tx_data  = 8'd0;
+            assign eth_tx_last  = 1'b0;
+            assign eth_rx_ready = 1'b0;
         end
 
         if (N_BITOP == 0) begin : gen_no_bitop
