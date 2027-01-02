@@ -36,7 +36,7 @@ module mayn_spi_sd #(
     // 512-byte sector buffer (XLEN-wide words for direct DMA copy)
     logic [XLEN-1:0] sec_buf [0:BUF_WORDS-1];
     logic [XLEN-1:0] buf_q;
-    wire is_buf = (offset >= 10'h100) && (offset < (10'h100 + BUF_WORDS));
+    wire is_buf = (offset >= 10'h100) && (offset < (10'h100 + 10'(BUF_WORDS)));
     wire [BUF_ADDR_BITS-1:0] buf_addr = offset[BUF_ADDR_BITS-1:0];
 
     // 2-FF synchronizer for external MISO pin
@@ -58,14 +58,14 @@ module mayn_spi_sd #(
     logic [8:0]      byte_idx;
     logic [3:0]      bit_cnt;
     logic [7:0]      tx_sh, rx_sh;
-    logic [XLEN-1:0] rx_word;
+    logic [XLEN-9:0] rx_word;
     logic            sclk_r;
     logic            buf_rd_v;
 
     // FSM-to-BRAM control
-    logic                    fsm_buf_we;
+    logic                     fsm_buf_we;
     logic [BUF_ADDR_BITS-1:0] fsm_buf_addr;
-    logic [XLEN-1:0]         fsm_buf_wdata;
+    logic [XLEN-1:0]          fsm_buf_wdata;
 
     wire [BUF_ADDR_BITS-1:0] bram_addr = (busy && burst_mode != 2'd0) ? fsm_buf_addr : buf_addr;
 
@@ -78,9 +78,11 @@ module mayn_spi_sd #(
         buf_q <= sec_buf[bram_addr];
     end
 
-    // MSB-first byte extraction from current XLEN word
-    wire [LANE_BITS-1:0] tx_lane = byte_idx[LANE_BITS-1:0];
-    wire [7:0] tx_buf_byte = sec_buf[byte_idx[8:LANE_BITS]][((BYTES_PER_WORD - 1 - int'(tx_lane)) * 8) +: 8];
+    // Precompute next burst byte index & MSB-first byte from sec_buf
+    wire [8:0]               next_byte_idx = byte_idx + 9'd1;
+    wire [BUF_ADDR_BITS-1:0] next_word_idx = next_byte_idx[8:LANE_BITS];
+    wire [LANE_BITS-1:0]     next_lane_idx = next_byte_idx[LANE_BITS-1:0];
+    wire [7:0]               next_tx_byte  = sec_buf[next_word_idx][((BYTES_PER_WORD - 1 - int'(next_lane_idx)) * 8) +: 8];
 
     assign sd_cs_n = cs_n_r;
     assign sd_sclk = sclk_r ^ cpol;
@@ -129,11 +131,11 @@ module mayn_spi_sd #(
                             end else begin
                                 // RX burst: pack completed byte into rx_word and commit on last byte of word
                                 if (burst_mode == 2'd2) begin
-                                    logic [7:0] done_byte;
+                                    logic [7:0]      done_byte;
                                     logic [XLEN-1:0] next_word;
                                     done_byte = cpha ? {rx_sh[6:0], miso_s} : rx_sh;
-                                    next_word = {rx_word[XLEN-9:0], done_byte};
-                                    rx_word   <= next_word;
+                                    next_word = {rx_word, done_byte};
+                                    rx_word   <= next_word[XLEN-9:0];
                                     if (byte_idx[LANE_BITS-1:0] == {LANE_BITS{1'b1}}) begin
                                         fsm_buf_we    <= 1'b1;
                                         fsm_buf_addr  <= byte_idx[8:LANE_BITS];
@@ -145,10 +147,8 @@ module mayn_spi_sd #(
                                     busy       <= 1'b0;
                                     burst_mode <= 2'd0;
                                 end else begin
-                                    byte_idx <= byte_idx + 9'd1;
-                                    tx_sh    <= (burst_mode == 2'd1) ?
-                                                sec_buf[(byte_idx + 9'd1) >> LANE_BITS][((BYTES_PER_WORD - 1 - int'((byte_idx + 9'd1) & (BYTES_PER_WORD - 1))) * 8) +: 8] :
-                                                8'hFF;
+                                    byte_idx <= next_byte_idx;
+                                    tx_sh    <= (burst_mode == 2'd1) ? next_tx_byte : 8'hFF;
                                 end
                             end
                         end else begin

@@ -890,7 +890,7 @@ module mayn_mp_soc #(
 
     generate
         if (HAS_SD) begin : gen_sd
-            mayn_spi_sd #(.XLEN(XLEN)) u_sd (
+            mayn_spi_sd #(.XLEN(XLEN), .N_CS(1)) u_sd (
                 .clk     (clk),
                 .rst_n   (rst_n),
                 .req     (sd_gnt_v),
