@@ -7,11 +7,12 @@
 
 typedef struct {
     FILE    *fp;
-    int      state;   /* 0=IDLE, 1=CMD, 2=RESP, 3=DATA_WAIT, 4=DATA_RX, 5=DATA_CRC */
-    int      next_state;   /* 0=IDLE, 1=CMD, 2=RESP, 3=DATA_WAIT, 4=DATA_RX, 5=DATA_CRC */
+    uint8_t      state;   /* 0=IDLE, 1=CMD, 2=RESP, 3=DATA_WAIT, 4=DATA_RX, 5=DATA_CRC */
+    uint8_t      next_state;   /* 0=IDLE, 1=CMD, 2=RESP, 3=DATA_WAIT, 4=DATA_RX, 5=DATA_CRC */
+    uint8_t      multi;
     uint8_t  cmd_buf[6];
-    int      cmd_idx;
-    int      is_acmd;
+    uint8_t      cmd_idx;
+    uint8_t      is_acmd;
     uint32_t cur_lba;
     uint8_t  tx_q[520];
     int      tx_len, tx_pos;
@@ -40,6 +41,7 @@ static inline uint8_t sd_spi_dev_xfer(void *ctx, uint8_t tx, int cs_n) {
     if (cs_n) {
         d->state = 0;
         d->next_state = 0;
+        d->multi = 0;
         d->cmd_idx = 0;
         d->tx_len = 0;
         d->tx_pos = 0;
@@ -47,16 +49,43 @@ static inline uint8_t sd_spi_dev_xfer(void *ctx, uint8_t tx, int cs_n) {
     }
 
     if (d->state == 2) { /* RESP */
+        /* Allow CMD12 to interrupt a CMD18 multi-block stream at any time */
+        if (d->multi == 18 && d->cmd_idx == 0 && (tx & 0xC0) == 0x40) {
+            d->cmd_buf[d->cmd_idx++] = tx;
+            d->state = 1;
+            d->multi = 0;
+            return 0xFF;
+        }
         uint8_t out = (d->tx_pos < d->tx_len) ? d->tx_q[d->tx_pos++] : 0xFF;
         if (d->tx_pos >= d->tx_len) {
-            d->state = d->next_state;
-            d->next_state = 0;
+            if (d->multi == 18) {
+                d->cur_lba++;
+                memset(d->sec_buf, 0, sizeof(d->sec_buf));
+                if (d->fp && fseek(d->fp, (long)d->cur_lba * 512L, SEEK_SET) == 0)
+                    (void)fread(d->sec_buf, 1, 512, d->fp);
+                d->tx_len = 0; d->tx_pos = 0;
+                sd_q(d, 0xFE);
+                for (int i = 0; i < 512; i++) sd_q(d, d->sec_buf[i]);
+                sd_q(d, 0xFF); sd_q(d, 0xFF);
+                d->state = 2;
+            } else {
+                d->state = d->next_state;
+                d->next_state = 0;
+            }
         }
         return out;
     }
 
     if (d->state == 3) { /* DATA_WAIT */
-        if (tx == 0xFE) { d->rx_pos = 0; d->state = 4; }
+        if (d->multi == 25 && tx == 0xFD) {
+            d->multi = 0;
+            d->state = 0;
+            return 0xFF;
+        }
+        if (tx == 0xFE || (d->multi == 25 && tx == 0xFC)) {
+            d->rx_pos = 0;
+            d->state = 4;
+        }
         return 0xFF;
     }
     if (d->state == 4) { /* DATA_RX */
@@ -77,6 +106,12 @@ static inline uint8_t sd_spi_dev_xfer(void *ctx, uint8_t tx, int cs_n) {
             sd_q(d, 0x05); /* Data accepted */
             sd_q(d, 0xFF); /* Ready */
             d->state = 2;
+            if (d->multi == 25) {
+                d->cur_lba++;
+                d->next_state = 3;
+            } else {
+                d->next_state = 0;
+            }
         }
         return 0xFF;
     }
@@ -105,6 +140,12 @@ static inline uint8_t sd_spi_dev_xfer(void *ctx, uint8_t tx, int cs_n) {
                 case 55: d->is_acmd = 1; sd_q(d, 0x01); d->state = 2; break;
                 case 58: sd_q(d, 0x00); sd_q(d, 0xC0); sd_q(d, 0xFF);
                          sd_q(d, 0x80); sd_q(d, 0x00); d->state = 2; break;
+                case 12:
+                    d->multi = 0;
+                    d->next_state = 0;
+                    sd_q(d, 0x00);
+                    d->state = 2;
+                    break;
                 case 17:
                     d->cur_lba = arg;
                     memset(d->sec_buf, 0, sizeof(d->sec_buf));
@@ -114,6 +155,25 @@ static inline uint8_t sd_spi_dev_xfer(void *ctx, uint8_t tx, int cs_n) {
                     for (int i = 0; i < 512; i++) sd_q(d, d->sec_buf[i]);
                     sd_q(d, 0xFF); sd_q(d, 0xFF);
                     d->state = 2; break;
+                case 18:
+                    d->cur_lba = arg;
+                    d->multi = 18;
+                    memset(d->sec_buf, 0, sizeof(d->sec_buf));
+                    if (d->fp && fseek(d->fp, (long)d->cur_lba * 512L, SEEK_SET) == 0)
+                        (void)fread(d->sec_buf, 1, 512, d->fp);
+                    sd_q(d, 0x00); sd_q(d, 0xFE);
+                    for (int i = 0; i < 512; i++) sd_q(d, d->sec_buf[i]);
+                    sd_q(d, 0xFF); sd_q(d, 0xFF);
+                    d->state = 2;
+                    break;
+                case 25:
+                    d->cur_lba = arg;
+                    d->rx_pos = 0;
+                    d->multi = 25;
+                    sd_q(d, 0x00);
+                    d->state = 2;
+                    d->next_state = 3;
+                    break;
                 case 24:
                     d->cur_lba = arg; d->rx_pos = 0;
                     sd_q(d, 0x00); d->state = 2; d->next_state = 3; break;
